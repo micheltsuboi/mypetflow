@@ -24,7 +24,7 @@ import {
     getVeterinarians,
     startConsultation
 } from '@/app/actions/veterinary'
-import { Trash2 } from 'lucide-react'
+import { Trash2, ChevronLeft, ChevronRight } from 'lucide-react'
 import PlanGuard from '@/components/modules/PlanGuard'
 import EditAppointmentModal from '@/components/EditAppointmentModal'
 import ServiceExecutionModal from '@/components/ServiceExecutionModal'
@@ -877,6 +877,90 @@ function AgendaContent() {
         )
     }
 
+    function HourSlotContent({ children, itemsCount }: { children: React.ReactNode; itemsCount: number }) {
+        const scrollRef = useRef<HTMLDivElement>(null)
+        const [canScrollLeft, setCanScrollLeft] = useState(false)
+        const [canScrollRight, setCanScrollRight] = useState(false)
+
+        const checkScroll = useCallback(() => {
+            const el = scrollRef.current
+            if (!el) return
+            const { scrollLeft, scrollWidth, clientWidth } = el
+            setCanScrollLeft(scrollLeft > 8)
+            setCanScrollRight(scrollLeft + clientWidth < scrollWidth - 8)
+        }, [])
+
+        useEffect(() => {
+            const el = scrollRef.current
+            if (!el) return
+
+            checkScroll()
+
+            const handleScrollEvent = () => checkScroll()
+            el.addEventListener('scroll', handleScrollEvent, { passive: true })
+            window.addEventListener('resize', handleScrollEvent)
+
+            let resizeObserver: ResizeObserver | null = null
+            if (typeof ResizeObserver !== 'undefined') {
+                resizeObserver = new ResizeObserver(() => {
+                    checkScroll()
+                })
+                resizeObserver.observe(el)
+            }
+
+            return () => {
+                el.removeEventListener('scroll', handleScrollEvent)
+                window.removeEventListener('resize', handleScrollEvent)
+                if (resizeObserver) resizeObserver.disconnect()
+            }
+        }, [checkScroll, itemsCount])
+
+        const handleScroll = (direction: 'left' | 'right') => {
+            const el = scrollRef.current
+            if (!el) return
+            const scrollDistance = direction === 'left' ? -320 : 320
+            el.scrollBy({ left: scrollDistance, behavior: 'smooth' })
+        }
+
+        return (
+            <div className={`${styles.hourContentWrapper} ${canScrollLeft ? styles.hasScrollLeft : ''} ${canScrollRight ? styles.hasScrollRight : ''}`}>
+                {canScrollLeft && (
+                    <button
+                        type="button"
+                        onClick={(e) => {
+                            e.stopPropagation()
+                            handleScroll('left')
+                        }}
+                        className={`${styles.slotScrollBtn} ${styles.slotScrollLeft}`}
+                        title="Ver agendamentos anteriores"
+                        aria-label="Rolar para esquerda"
+                    >
+                        <ChevronLeft size={20} />
+                    </button>
+                )}
+
+                <div ref={scrollRef} className={styles.hourContent}>
+                    {children}
+                </div>
+
+                {canScrollRight && (
+                    <button
+                        type="button"
+                        onClick={(e) => {
+                            e.stopPropagation()
+                            handleScroll('right')
+                        }}
+                        className={`${styles.slotScrollBtn} ${styles.slotScrollRight}`}
+                        title="Ver próximos agendamentos"
+                        aria-label="Rolar para direita"
+                    >
+                        <ChevronRight size={20} />
+                    </button>
+                )}
+            </div>
+        )
+    }
+
     const renderDayView = () => {
         const hours = Array.from({ length: 11 }, (_, i) => i + 8) // 08h to 18h
         return (
@@ -943,7 +1027,7 @@ function AgendaContent() {
                     return (
                         <div key={h} className={`${styles.hourRow} ${isBlocked ? styles.blockedRow : ''}`}>
                             <div className={styles.hourLabel}>{timeStr}</div>
-                            <div className={styles.hourContent}>
+                            <HourSlotContent itemsCount={slotAppts.length + slotBlocks.length}>
                                 {slotBlocks.map(b => (
                                     <div key={b.id} className={styles.blockedCard}>
                                         🔒 {b.reason}
@@ -956,7 +1040,7 @@ function AgendaContent() {
                                 <button className={styles.addSlotBtn} onClick={() => handleNewAppointment(selectedDate, h)}>
                                     +
                                 </button>
-                            </div>
+                            </HourSlotContent>
                         </div>
                     )
                 })}
