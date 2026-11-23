@@ -46,6 +46,8 @@ export default function StaffDashboard() {
     const [petsToday, setPetsToday] = useState<PetToday[]>([])
     const [loading, setLoading] = useState(true)
     const [staffPermissions, setStaffPermissions] = useState<string[]>([])
+    const [userName, setUserName] = useState<string>('')
+    const [orgName, setOrgName] = useState<string>('')
     const [stats, setStats] = useState({
         appointmentsToday: 0,
         pending: 0,
@@ -61,11 +63,23 @@ export default function StaffDashboard() {
 
                 const { data: profile } = await supabase
                     .from('profiles')
-                    .select('org_id, permissions')
+                    .select('full_name, org_id, permissions, organizations(name)')
                     .eq('id', user.id)
                     .single()
 
                 if (!profile?.org_id) return
+
+                if (profile?.full_name) {
+                    setUserName(profile.full_name.trim().split(' ')[0])
+                } else if (user.user_metadata?.full_name) {
+                    setUserName(user.user_metadata.full_name.trim().split(' ')[0])
+                } else if (user.email) {
+                    setUserName(user.email.split('@')[0])
+                }
+
+                if ((profile as any)?.organizations?.name) {
+                    setOrgName((profile as any).organizations.name)
+                }
 
                 const userPerms = profile.permissions || []
                 setStaffPermissions(userPerms)
@@ -155,7 +169,7 @@ export default function StaffDashboard() {
         <div className={styles.container}>
             {/* Header / Salutation */}
             <div className={styles.welcomeHeader}>
-                <h1 className={styles.title}>👋 Olá, Equipe Sr. Pet</h1>
+                <h1 className={styles.title}>👋 Olá, {userName || (orgName ? `Equipe ${orgName}` : 'Equipe')}</h1>
                 <p className={styles.subtitle}>Painel de Atendimento do Dia</p>
             </div>
 

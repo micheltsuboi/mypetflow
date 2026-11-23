@@ -96,6 +96,7 @@ export default function OwnerDashboard() {
     })
 
     const [isExtractModalOpen, setIsExtractModalOpen] = useState(false)
+    const [userName, setUserName] = useState<string>('')
     const [paymentModal, setPaymentModal] = useState<{
         isOpen: boolean,
         recordId: string,
@@ -211,13 +212,21 @@ export default function OwnerDashboard() {
                 // Get user's organization
                 const { data: profileData } = await supabase
                     .from('profiles')
-                    .select('org_id, role')
+                    .select('full_name, org_id, role')
                     .eq('id', user.id)
                     .single()
 
-                const profile = profileData as { org_id: string; role: string } | null
+                const profile = profileData as { full_name?: string; org_id: string; role: string } | null
 
                 if (!profile?.org_id) return
+
+                if (profile?.full_name) {
+                    setUserName(profile.full_name.trim().split(' ')[0])
+                } else if (user.user_metadata?.full_name) {
+                    setUserName(user.user_metadata.full_name.trim().split(' ')[0])
+                } else if (user.email) {
+                    setUserName(user.email.split('@')[0])
+                }
 
                 // Basic Authorization Check
                 if (profile.role !== 'admin' && profile.role !== 'staff' && profile.role !== 'superadmin') {
@@ -636,7 +645,7 @@ export default function OwnerDashboard() {
             {/* Header */}
             <div className={styles.header}>
                 <div>
-                    <h1 className={styles.title}>👋 Olá, Proprietário</h1>
+                    <h1 className={styles.title}>👋 Olá, {userName || 'Proprietário'}</h1>
                     <p className={styles.subtitle}>Painel de Gestão do Pet Shop</p>
                 </div>
             </div>

@@ -267,7 +267,7 @@ export default function TutorPage() {
             <div className={styles.container}>
                 <div className={styles.emptyState}>
                     <h1>Olá! 👋</h1>
-                    <p>Parece que você ainda não tem pets cadastrados ou não foi vinculado a um pet. Entre em contato com a equipe da Sr Pet Clube para regularizar seu acesso.</p>
+                    <p>Parece que você ainda não tem pets cadastrados ou não foi vinculado a um pet. Entre em contato com a equipe de atendimento para regularizar seu acesso.</p>
                     <Link href="/tutor/profile" className={styles.actionButton}>
                         Completar meu Perfil
                     </Link>
