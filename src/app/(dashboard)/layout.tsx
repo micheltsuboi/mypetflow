@@ -211,6 +211,41 @@ export default function DashboardLayout({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
 
+    // Redirecionar Staff que tentar acessar /owner diretamente
+    useEffect(() => {
+        if (user && (user.role === 'Staff' || user.role === 'Médico Veterinário')) {
+            if (pathname === '/owner') {
+                router.replace('/staff')
+            }
+        }
+    }, [user, pathname, router])
+
+    const checkStaffRouteAccess = (path: string, perms: string[]) => {
+        if (!path.startsWith('/owner')) return true
+        if (path === '/owner/profile') return true
+        if (path === '/owner') return false
+
+        if (path.startsWith('/owner/agenda')) return perms.includes('agenda')
+        if (path.startsWith('/owner/banho-tosa')) return perms.includes('banho_tosa')
+        if (path.startsWith('/owner/creche')) return perms.includes('creche')
+        if (path.startsWith('/owner/hospedagem')) return perms.includes('hospedagem')
+        if (path.startsWith('/owner/tutors')) return perms.includes('tutores')
+        if (path.startsWith('/owner/pets')) return perms.includes('pets')
+        if (path.startsWith('/owner/petshop')) return perms.includes('petshop')
+        if (path.startsWith('/owner/cashback')) return perms.includes('cashback')
+        if (path.startsWith('/owner/services')) return perms.includes('servicos')
+        if (path.startsWith('/owner/packages')) return perms.includes('agenda') || perms.includes('servicos') || perms.includes('banho_tosa')
+        if (path.startsWith('/owner/mensalidades')) return perms.includes('agenda') || perms.includes('creche') || perms.includes('hospedagem')
+        if (path.startsWith('/owner/vacinas') || path.startsWith('/owner/vaccines')) return perms.includes('pets') || perms.includes('clinica_vet')
+        if (path.startsWith('/owner/veterinary') || path.startsWith('/owner/consultas') || path.startsWith('/owner/exams') || path.startsWith('/owner/laboratorio')) return perms.includes('clinica_vet')
+        if (path.startsWith('/owner/hospital')) return perms.includes('hospital')
+        if (path.startsWith('/owner/assessment')) return perms.includes('assessment')
+        if (path.startsWith('/owner/ponto')) return perms.includes('ponto')
+
+        // Rotas estritamente administrativas: financeiro, usuarios, nota-fiscal, configuracoes, etc.
+        return false
+    }
+
     const handleSignOut = async () => {
         await supabase.auth.signOut()
         router.push('/')
@@ -494,7 +529,48 @@ export default function DashboardLayout({
                 </header>
 
                 <div className={styles.content}>
-                    {children}
+                    {(() => {
+                        const isStaffUser = user?.role === 'Staff' || user?.role === 'Médico Veterinário'
+                        const hasRoutePermission = isStaffUser ? checkStaffRouteAccess(pathname, user?.permissions || []) : true
+
+                        if (!hasRoutePermission) {
+                            return (
+                                <div style={{
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    padding: '4rem 2rem',
+                                    textAlign: 'center',
+                                    background: 'var(--bg-secondary)',
+                                    borderRadius: '16px',
+                                    border: '1px solid var(--border)',
+                                    margin: '3rem auto',
+                                    maxWidth: '520px',
+                                    boxShadow: 'var(--shadow-md)'
+                                }}>
+                                    <div style={{ fontSize: '3.5rem', marginBottom: '1rem' }}>🔒</div>
+                                    <h2 style={{ fontSize: '1.4rem', fontWeight: 700, marginBottom: '0.75rem', color: 'var(--text-primary)' }}>Módulo Restrito</h2>
+                                    <p style={{ color: 'var(--text-secondary)', marginBottom: '2rem', lineHeight: '1.6', fontSize: '0.95rem' }}>
+                                        Seu perfil de usuário não possui permissão para acessar este módulo. Caso necessite de acesso, solicite a liberação ao administrador da sua empresa.
+                                    </p>
+                                    <Link href="/staff" style={{
+                                        padding: '0.75rem 1.75rem',
+                                        background: 'var(--primary)',
+                                        color: 'white',
+                                        borderRadius: '10px',
+                                        textDecoration: 'none',
+                                        fontWeight: 600,
+                                        fontSize: '0.95rem'
+                                    }}>
+                                        Voltar ao Meu Painel
+                                    </Link>
+                                </div>
+                            )
+                        }
+
+                        return children
+                    })()}
                 </div>
                 {/* Alertas Veterinários em Tempo Real */}
                 {user?.org_id && user.role !== 'tutor' && (
