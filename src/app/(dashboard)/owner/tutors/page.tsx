@@ -191,30 +191,44 @@ export default function TutorsPage() {
                 query = query.or(`name.ilike.%${debouncedSearchTerm}%,email.ilike.%${debouncedSearchTerm}%,phone_1.ilike.%${debouncedSearchTerm}%,physical_file_number.ilike.%${debouncedSearchTerm}%`)
             }
 
-            // Ordenação
-            if (sortBy === 'file_asc') {
-                query = query.order('physical_file_number', { ascending: true, nullsFirst: false })
-            } else if (sortBy === 'file_desc') {
-                query = query.order('physical_file_number', { ascending: false, nullsFirst: false })
-            } else if (sortBy === 'name_desc') {
-                query = query.order('name', { ascending: false })
-            } else {
-                query = query.order('name', { ascending: true })
-            }
-
-            // Paginação no Supabase
-            const from = (currentPage - 1) * pageSize
-            const to = from + pageSize - 1
-            query = query.range(from, to)
-
-            const { data, count, error } = await query
+            // Busca os tutores (com limite para permitir ordenação natural de números mistos em fichas como '65 B12' vs '602')
+            const { data, error } = await query.limit(5000)
 
             if (error) throw error
             if (data) {
-                setTutors(data)
-                setTotalCount(count || 0)
+                const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' })
+
+                const sorted = [...data].sort((a: Customer, b: Customer) => {
+                    if (sortBy === 'file_asc' || sortBy === 'file_desc') {
+                        const aVal = (a.physical_file_number || '').trim()
+                        const bVal = (b.physical_file_number || '').trim()
+                        // Itens sem ficha sempre vão para o final da lista em qualquer ordenação
+                        if (!aVal && !bVal) {
+                            return collator.compare(a.name || '', b.name || '')
+                        }
+                        if (!aVal) return 1
+                        if (!bVal) return -1
+
+                        const cmp = collator.compare(aVal, bVal)
+                        if (cmp !== 0) return sortBy === 'file_asc' ? cmp : -cmp
+                        return collator.compare(a.name || '', b.name || '')
+                    } else if (sortBy === 'name_desc') {
+                        return collator.compare(b.name || '', a.name || '')
+                    } else {
+                        return collator.compare(a.name || '', b.name || '')
+                    }
+                })
+
+                setTotalCount(sorted.length)
+
+                // Paginação no array ordenado naturalmente
+                const from = (currentPage - 1) * pageSize
+                const to = from + pageSize
+                const paginatedData = sorted.slice(from, to)
+
+                setTutors(paginatedData)
                 // Fetch cashbacks for these tutors
-                const tutorIds = data.map((t: Customer) => t.id)
+                const tutorIds = paginatedData.map((t: Customer) => t.id)
                 if (tutorIds.length > 0) {
                     const { data: cbData, error: cbError } = await supabase
                         .from('cashbacks')

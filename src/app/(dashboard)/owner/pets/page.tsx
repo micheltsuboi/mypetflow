@@ -559,23 +559,32 @@ function PetsContent() {
                 }
             }
 
-            // Ordenação (Usando referencedTable para joins no Supabase JS v2)
-            if (sortBy === 'file_asc') {
-                query = query.order('physical_file_number', { referencedTable: 'customers', ascending: true, nullsFirst: false })
-            } else if (sortBy === 'file_desc') {
-                query = query.order('physical_file_number', { referencedTable: 'customers', ascending: false, nullsFirst: false })
-            } else if (sortBy === 'name_desc') {
-                query = query.order('name', { ascending: false })
-            } else {
-                query = query.order('name', { ascending: true })
+            const collator = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' })
+
+            const sortPetsList = (list: any[]) => {
+                return [...list].sort((a: any, b: any) => {
+                    if (sortBy === 'file_asc' || sortBy === 'file_desc') {
+                        const aVal = (a.customers?.physical_file_number || '').trim()
+                        const bVal = (b.customers?.physical_file_number || '').trim()
+                        // Itens sem ficha sempre vão para o final da lista em qualquer ordenação
+                        if (!aVal && !bVal) {
+                            return collator.compare(a.name || '', b.name || '')
+                        }
+                        if (!aVal) return 1
+                        if (!bVal) return -1
+
+                        const cmp = collator.compare(aVal, bVal)
+                        if (cmp !== 0) return sortBy === 'file_asc' ? cmp : -cmp
+                        return collator.compare(a.name || '', b.name || '')
+                    } else if (sortBy === 'name_desc') {
+                        return collator.compare(b.name || '', a.name || '')
+                    } else {
+                        return collator.compare(a.name || '', b.name || '')
+                    }
+                })
             }
 
-            // Range para Paginação
-            const from = (currentPage - 1) * pageSize
-            const to = from + pageSize - 1
-            query = query.range(from, to)
-
-            const petsPromise = query.then(async ({ data: petsData, count, error }) => {
+            const petsPromise = query.limit(5000).then(async ({ data: petsData, error }: any) => {
                 if (error) {
                     console.error('Erro na busca principal de pets, tentando fallback:', error.message)
                     // Fallback to query without is_deceased column or complex joins
@@ -590,14 +599,18 @@ function PetsContent() {
                         fallbackQuery = fallbackQuery.or(`name.ilike.%${cleanSearch}%,breed.ilike.%${cleanSearch}%`)
                     }
 
-                    fallbackQuery = fallbackQuery.order('name', { ascending: true }).range(from, to)
-                    const { data: fallbackData, count: fallbackCount } = await fallbackQuery
-                    
-                    setPets((fallbackData as unknown as Pet[]) || [])
-                    setTotalCount(fallbackCount || 0)
+                    const { data: fallbackData } = await fallbackQuery.limit(5000)
+                    const sorted = sortPetsList(fallbackData || [])
+                    setTotalCount(sorted.length)
+                    const from = (currentPage - 1) * pageSize
+                    const to = from + pageSize
+                    setPets((sorted.slice(from, to) as unknown as Pet[]) || [])
                 } else if (petsData) {
-                    setPets((petsData as unknown as Pet[]) || [])
-                    setTotalCount(count || 0)
+                    const sorted = sortPetsList(petsData)
+                    setTotalCount(sorted.length)
+                    const from = (currentPage - 1) * pageSize
+                    const to = from + pageSize
+                    setPets((sorted.slice(from, to) as unknown as Pet[]) || [])
                 }
             })
 
