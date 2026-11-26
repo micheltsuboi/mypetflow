@@ -1,6 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { sendAppointmentRemindersTomorrow } from '@/app/actions/appointment'
 
+function isAuthorized(req: NextRequest): boolean {
+    const userAgent = req.headers.get('user-agent') || ''
+    if (userAgent.startsWith('vercel-cron')) return true
+
+    const cronSecret = process.env.CRON_SECRET || process.env.N8N_WEBHOOK_SECRET
+    if (!cronSecret) return true
+
+    const authHeader = req.headers.get('authorization')
+    if (authHeader === `Bearer ${cronSecret}`) return true
+
+    const secretQuery = req.nextUrl.searchParams.get('secret')
+    if (secretQuery === cronSecret) return true
+
+    return false
+}
+
 /**
  * Endpoint para disparar lembretes de agendamento de amanhã (24h de antecedência).
  * Funciona de forma 100% autônoma via Z-API sem depender de N8N.
@@ -11,11 +27,7 @@ import { sendAppointmentRemindersTomorrow } from '@/app/actions/appointment'
  * Body (opcional): { "org_id": "...", "date": "YYYY-MM-DD" }
  */
 export async function POST(req: NextRequest) {
-    const authHeader = req.headers.get('authorization')
-    const cronSecret = process.env.CRON_SECRET || process.env.N8N_WEBHOOK_SECRET
-    
-    // Validação opcional de segredo caso configurado nas variáveis de ambiente
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+    if (!isAuthorized(req)) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
@@ -33,11 +45,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
-    const cronSecret = process.env.CRON_SECRET || process.env.N8N_WEBHOOK_SECRET
-    const secretQuery = req.nextUrl.searchParams.get('secret')
-    const authHeader = req.headers.get('authorization')
-
-    if (cronSecret && secretQuery !== cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+    if (!isAuthorized(req)) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 

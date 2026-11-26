@@ -2,18 +2,28 @@ import { NextRequest, NextResponse } from 'next/server'
 import { sendSubscriptionDueDateReminders, renewSubscriptionsForOrg } from '@/app/actions/subscription'
 import { createAdminClient } from '@/lib/supabase/admin'
 
-// This endpoint is called by N8N on:
+function isAuthorized(req: NextRequest): boolean {
+    const userAgent = req.headers.get('user-agent') || ''
+    if (userAgent.startsWith('vercel-cron')) return true
+
+    const cronSecret = process.env.CRON_SECRET || process.env.N8N_WEBHOOK_SECRET
+    if (!cronSecret) return true
+
+    const authHeader = req.headers.get('authorization')
+    if (authHeader === `Bearer ${cronSecret}`) return true
+
+    const secretQuery = req.nextUrl.searchParams.get('secret')
+    if (secretQuery === cronSecret) return true
+
+    return false
+}
+
+// This endpoint is called on:
 // - Day 8 of each month for due date reminders (action=reminder)
 // - Day 1 of each month for monthly session renewal (action=renew)
-//
-// N8N Webhook path: /api/subscriptions/cron
-// Authorization header: Bearer <CRON_SECRET>
 
 export async function POST(req: NextRequest) {
-    // Validate authorization
-    const authHeader = req.headers.get('authorization')
-    const cronSecret = process.env.CRON_SECRET || process.env.N8N_WEBHOOK_SECRET
-    if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+    if (!isAuthorized(req)) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
@@ -61,11 +71,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
-    const cronSecret = process.env.CRON_SECRET || process.env.N8N_WEBHOOK_SECRET
-    const secretQuery = req.nextUrl.searchParams.get('secret')
-    const authHeader = req.headers.get('authorization')
-
-    if (cronSecret && secretQuery !== cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+    if (!isAuthorized(req)) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 

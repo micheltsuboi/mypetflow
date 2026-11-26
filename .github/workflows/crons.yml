@@ -1,0 +1,47 @@
+name: Disparos Automáticos de Mensagens (Crons)
+
+on:
+  schedule:
+    # 09:00 Horário de Brasília (12:00 UTC) - Mensalidades
+    - cron: '0 12 * * *'
+    # 10:00 Horário de Brasília (13:00 UTC) - Vacinas
+    - cron: '0 13 * * *'
+    # 12:00 Horário de Brasília (15:00 UTC) - Lembretes de Agendamento (24h de antecedência)
+    - cron: '0 15 * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Qual rotina disparar?'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - appointments
+          - vaccines
+          - subscriptions
+
+jobs:
+  run-crons:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Executar Lembretes de Agendamento
+        if: github.event.inputs.target == 'all' || github.event.inputs.target == 'appointments' || github.event.schedule == '0 15 * * *'
+        run: |
+          echo "Disparando lembretes de agendamento (24h antes)..."
+          RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" "https://mypetflow.com.br/api/appointments/cron?secret=mypetflow_n8n_secret_2026")
+          echo "$RESPONSE"
+
+      - name: Executar Lembretes de Vacina
+        if: github.event.inputs.target == 'all' || github.event.inputs.target == 'vaccines' || github.event.schedule == '0 13 * * *'
+        run: |
+          echo "Disparando lembretes de vacina..."
+          RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" "https://mypetflow.com.br/api/vaccines/cron?secret=mypetflow_n8n_secret_2026")
+          echo "$RESPONSE"
+
+      - name: Executar Lembretes e Renovações de Mensalidade
+        if: github.event.inputs.target == 'all' || github.event.inputs.target == 'subscriptions' || github.event.schedule == '0 12 * * *'
+        run: |
+          echo "Disparando rotina de mensalidades..."
+          RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" "https://mypetflow.com.br/api/subscriptions/cron?secret=mypetflow_n8n_secret_2026")
+          echo "$RESPONSE"

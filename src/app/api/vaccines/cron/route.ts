@@ -1,6 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { sendVaccineReminders } from '@/app/actions/vaccine'
 
+function isAuthorized(req: NextRequest): boolean {
+    const userAgent = req.headers.get('user-agent') || ''
+    if (userAgent.startsWith('vercel-cron')) return true
+
+    const cronSecret = process.env.CRON_SECRET || process.env.N8N_WEBHOOK_SECRET
+    if (!cronSecret) return true
+
+    const authHeader = req.headers.get('authorization')
+    if (authHeader === `Bearer ${cronSecret}`) return true
+
+    const secretQuery = req.nextUrl.searchParams.get('secret')
+    if (secretQuery === cronSecret) return true
+
+    return false
+}
+
 /**
  * Endpoint de Cron para disparar lembretes de vacinas a vencer.
  * Dispara tanto para vacinas que vencem em 7 dias quanto para vacinas que vencem hoje.
@@ -11,11 +27,7 @@ import { sendVaccineReminders } from '@/app/actions/vaccine'
  * Headers: Authorization: Bearer <CRON_SECRET>
  */
 export async function GET(req: NextRequest) {
-    const cronSecret = process.env.CRON_SECRET || process.env.N8N_WEBHOOK_SECRET
-    const secretQuery = req.nextUrl.searchParams.get('secret')
-    const authHeader = req.headers.get('authorization')
-
-    if (cronSecret && secretQuery !== cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+    if (!isAuthorized(req)) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
@@ -43,10 +55,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-    const cronSecret = process.env.CRON_SECRET || process.env.N8N_WEBHOOK_SECRET
-    const authHeader = req.headers.get('authorization')
-
-    if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+    if (!isAuthorized(req)) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 

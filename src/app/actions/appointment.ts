@@ -773,7 +773,7 @@ export async function applyDiscount(id: string, discountVal: number, type: 'perc
 export async function triggerNotification(orgId: string, customerId: string, message: string, path: string = 'vet-alert', extraData: any = {}) {
     console.log(`[triggerNotification] Starting for org: ${orgId}, customer: ${customerId}, path: ${path}, extra:`, extraData)
     try {
-        const supabase = await createClient()
+        const supabase = await createAdminClient()
         const { data: customer } = await supabase
             .from('customers')
             .select('phone_1, name')
