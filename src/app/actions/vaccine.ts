@@ -524,13 +524,24 @@ export async function sendVaccineReminders(orgId?: string, daysAhead: number = 7
             return { success: true, message: `Nenhuma vacina encontrada para ${dateStr}.`, count: 0 }
         }
 
-        // Verifica configurações de notificação de cada organização
+        // Verifica configurações de notificação de cada organização e histórico de lembretes
         const orgIds = [...new Set(vaccinations.map(v => v.org_id))]
         const { data: orgs } = await supabase
             .from('organizations')
-            .select('id, notify_vaccine_reminder')
+            .select('id, notify_vaccine_reminder, settings')
             .in('id', orgIds)
+
         const orgMap = new Map((orgs || []).map(o => [o.id, o.notify_vaccine_reminder ?? true]))
+        const orgSettingsMap = new Map((orgs || []).map(o => [o.id, (o.settings as any) || {}]))
+
+        // Mapeia por organização os IDs de vacina já notificados para esta data
+        const notifKey = `${dateStr}_${daysAhead}d`
+        const sentVaccinesByOrg = new Map<string, Set<string>>()
+        for (const o of (orgs || [])) {
+            const s = (o.settings as any) || {}
+            const alreadyList = s.sent_vaccine_reminders?.[notifKey] || []
+            sentVaccinesByOrg.set(o.id, new Set(alreadyList))
+        }
 
         let sent = 0
         let skipped = 0
@@ -538,6 +549,14 @@ export async function sendVaccineReminders(orgId?: string, daysAhead: number = 7
         for (const pv of vaccinations) {
             // Se a organização desativou lembretes de vacina, pula
             if (orgMap.get(pv.org_id) === false) {
+                skipped++
+                continue
+            }
+
+            // Se já foi enviado o lembrete desta vacina, pula para evitar duplicidade
+            const orgSentSet = sentVaccinesByOrg.get(pv.org_id)
+            if (orgSentSet?.has(pv.id)) {
+                console.log(`[sendVaccineReminders] Lembrete (${notifKey}) já enviado para vacina ${pv.id}. Pulando envio duplicado.`)
                 skipped++
                 continue
             }
@@ -564,17 +583,44 @@ export async function sendVaccineReminders(orgId?: string, daysAhead: number = 7
             const message = `Olá, *${tutorFirstName}*! 🐾\n\nPassando para lembrar que a vacina *${pv.name}* do(a) *${petName}* ${whenText}.\n\nManter a imunização em dia é essencial para a proteção dele(a). Vamos agendar um horário para o reforço? 😊💉`
 
             try {
-                await sendWhatsAppMessage(pv.org_id, phone, message, 'vaccine-reminder', {
+                const sendRes = await sendWhatsAppMessage(pv.org_id, phone, message, 'vaccine-reminder', {
                     tutorName: customer?.name,
                     petName,
                     vaccineName: pv.name,
                     expiryDate: expDateFormatted
                 })
-                sent++
+
+                if (sendRes.success) {
+                    sent++
+                    orgSentSet?.add(pv.id)
+                } else {
+                    console.error(`[sendVaccineReminders] Falha no envio para ${phone}:`, sendRes.error)
+                    skipped++
+                }
             } catch (err) {
                 console.error(`[sendVaccineReminders] Erro ao enviar para ${phone}:`, err)
                 skipped++
             }
+        }
+
+        // Persiste as vacinas notificadas em cada organização para blindar contra qualquer duplicidade
+        for (const [oId, sentSet] of sentVaccinesByOrg.entries()) {
+            const currentSettings = orgSettingsMap.get(oId) || {}
+            const currentSent = currentSettings.sent_vaccine_reminders || {}
+            
+            const allDates = { ...currentSent, [notifKey]: Array.from(sentSet) }
+            const sortedKeys = Object.keys(allDates).sort()
+            const trimmedDates: Record<string, string[]> = {}
+            for (const k of sortedKeys.slice(-14)) {
+                trimmedDates[k] = allDates[k]
+            }
+
+            await supabase.from('organizations').update({
+                settings: {
+                    ...currentSettings,
+                    sent_vaccine_reminders: trimmedDates
+                }
+            }).eq('id', oId)
         }
 
         console.log(`[sendVaccineReminders] Finalizado: ${sent} enviados, ${skipped} pulados.`)

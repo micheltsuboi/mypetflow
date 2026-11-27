@@ -634,16 +634,34 @@ export async function sendSubscriptionDueDateReminders(orgId?: string) {
     const orgIds = [...new Set(subscriptions.map(s => s.org_id))]
     const { data: orgs } = await supabase
         .from('organizations')
-        .select('id, notify_subscription_reminder')
+        .select('id, notify_subscription_reminder, settings')
         .in('id', orgIds)
+
     const orgMap = new Map((orgs || []).map(o => [o.id, o.notify_subscription_reminder ?? true]))
+    const orgSettingsMap = new Map((orgs || []).map(o => [o.id, (o.settings as any) || {}]))
 
     const todayDate = new Date()
     const currentDay = todayDate.getDate()
+    const yearMonth = todayDate.toISOString().slice(0, 7) // 'YYYY-MM'
+
+    // Mapeia por organização os IDs de mensalidades já notificadas neste mês
+    const sentSubsByOrg = new Map<string, Set<string>>()
+    for (const o of (orgs || [])) {
+        const s = (o.settings as any) || {}
+        const alreadyList = s.sent_subscription_reminders?.[yearMonth] || []
+        sentSubsByOrg.set(o.id, new Set(alreadyList))
+    }
 
     let sent = 0
     for (const sub of subscriptions) {
         if (orgMap.get(sub.org_id) === false) continue
+
+        // Se já foi enviado o lembrete deste mês para esta mensalidade, pula
+        const orgSentSet = sentSubsByOrg.get(sub.org_id)
+        if (orgSentSet?.has(sub.id)) {
+            console.log(`[sendSubscriptionDueDateReminders] Lembrete já enviado para mensalidade ${sub.id} no mês ${yearMonth}. Pulando duplicidade.`)
+            continue
+        }
 
         const customer = (sub.customers as any)
         const pet = (sub.pets as any)
@@ -669,14 +687,38 @@ export async function sendSubscriptionDueDateReminders(orgId?: string) {
             `💳 Valor: *R$ ${Number(price).toFixed(2).replace('.', ',')}*\n\n` +
             `Entre em contato para realizar o pagamento e manter os agendamentos do próximo mês! 🐾`
 
-        await sendWhatsAppMessage(
+        const sendRes = await sendWhatsAppMessage(
             sub.org_id,
             phone,
             message,
             'appointment-reminder',
             { type: 'subscription_due_date', petName: pet?.name }
         )
-        sent++
+
+        if (sendRes.success) {
+            sent++
+            orgSentSet?.add(sub.id)
+        }
+    }
+
+    // Persiste as mensalidades notificadas no mês para blindar contra qualquer duplicidade
+    for (const [oId, sentSet] of sentSubsByOrg.entries()) {
+        const currentSettings = orgSettingsMap.get(oId) || {}
+        const currentSent = currentSettings.sent_subscription_reminders || {}
+        
+        const allMonths = { ...currentSent, [yearMonth]: Array.from(sentSet) }
+        const sortedKeys = Object.keys(allMonths).sort()
+        const trimmedMonths: Record<string, string[]> = {}
+        for (const k of sortedKeys.slice(-6)) { // guarda últimos 6 meses
+            trimmedMonths[k] = allMonths[k]
+        }
+
+        await supabase.from('organizations').update({
+            settings: {
+                ...currentSettings,
+                sent_subscription_reminders: trimmedMonths
+            }
+        }).eq('id', oId)
     }
 
     return { success: true, count: sent, message: `${sent} lembretes enviados.` }

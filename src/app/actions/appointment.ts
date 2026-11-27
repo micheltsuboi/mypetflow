@@ -863,13 +863,23 @@ export async function sendAppointmentRemindersTomorrow(orgId?: string, targetDat
         return { success: true, message: `Nenhum agendamento encontrado para ${dateStr}.`, count: 0, total: 0 }
     }
 
-    // Carrega organizações para checar notify_reminder_24h
+    // Carrega organizações para checar notify_reminder_24h e histórico de lembretes enviados (anti-duplicidade)
     const orgIds = [...new Set(appointments.map(a => a.org_id))]
     const { data: orgs } = await supabase
         .from('organizations')
-        .select('id, notify_reminder_24h')
+        .select('id, notify_reminder_24h, settings')
         .in('id', orgIds)
+
     const orgMap = new Map((orgs || []).map(o => [o.id, o.notify_reminder_24h ?? true]))
+    const orgSettingsMap = new Map((orgs || []).map(o => [o.id, (o.settings as any) || {}]))
+
+    // Mapeia por organização os IDs de agendamento que já receberam lembrete para esta data
+    const sentRemindersByOrg = new Map<string, Set<string>>()
+    for (const o of (orgs || [])) {
+        const s = (o.settings as any) || {}
+        const alreadyList = s.sent_reminders?.[dateStr] || []
+        sentRemindersByOrg.set(o.id, new Set(alreadyList))
+    }
 
     let sent = 0
     let skipped = 0
@@ -880,6 +890,15 @@ export async function sendAppointmentRemindersTomorrow(orgId?: string, targetDat
             skipped++
             continue
         }
+
+        // Se já foi enviado um lembrete para este agendamento nesta data, pula para evitar duplicidade
+        const orgSentSet = sentRemindersByOrg.get(appt.org_id)
+        if (orgSentSet?.has(appt.id)) {
+            console.log(`[sendAppointmentRemindersTomorrow] Lembrete já enviado para agendamento ${appt.id} (${dateStr}). Pulando envio duplicado.`)
+            skipped++
+            continue
+        }
+
         const customer = (appt.pets as any)?.customers
         const phone = customer?.phone_1 || customer?.phone_2
         if (!phone) {
@@ -899,18 +918,46 @@ export async function sendAppointmentRemindersTomorrow(orgId?: string, targetDat
         const message = `🐾 *Lembrete de Agendamento!*\n\n${greeting} Passando para lembrar que amanhã, *${formattedDate}* às *${formattedTime}*, o(a) *${petName}* tem horário de *${serviceName}* agendado conosco.\n\nEstamos te esperando com muito carinho! Qualquer dúvida ou imprevisto, é só nos avisar por aqui. 📅✨`
 
         try {
-            await sendWhatsAppMessage(appt.org_id, phone, message, 'appointment-reminder', {
+            const sendRes = await sendWhatsAppMessage(appt.org_id, phone, message, 'appointment-reminder', {
                 tutorName: customer?.name,
                 petName,
                 serviceName,
                 formattedDate,
                 formattedTime
             })
-            sent++
+
+            if (sendRes.success) {
+                sent++
+                orgSentSet?.add(appt.id)
+            } else {
+                console.error(`[sendAppointmentRemindersTomorrow] Falha no envio para ${phone}:`, sendRes.error)
+                skipped++
+            }
         } catch (err) {
             console.error(`[sendAppointmentRemindersTomorrow] Erro ao enviar para ${phone}:`, err)
             skipped++
         }
+    }
+
+    // Persiste os agendamentos notificados em cada organização para blindar contra qualquer duplicidade futura
+    for (const [oId, sentSet] of sentRemindersByOrg.entries()) {
+        const currentSettings = orgSettingsMap.get(oId) || {}
+        const currentSentReminders = currentSettings.sent_reminders || {}
+        
+        // Mantém apenas os últimos 14 dias para manter o JSON sempre leve
+        const allDates = { ...currentSentReminders, [dateStr]: Array.from(sentSet) }
+        const sortedKeys = Object.keys(allDates).sort()
+        const trimmedDates: Record<string, string[]> = {}
+        for (const k of sortedKeys.slice(-14)) {
+            trimmedDates[k] = allDates[k]
+        }
+
+        await supabase.from('organizations').update({
+            settings: {
+                ...currentSettings,
+                sent_reminders: trimmedDates
+            }
+        }).eq('id', oId)
     }
 
     console.log(`[sendAppointmentRemindersTomorrow] Finalizado: ${sent} enviados, ${skipped} pulados de ${appointments.length} agendamentos.`)
