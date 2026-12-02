@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
-import { getFirstName } from '@/utils/formatters'
+import { getFirstName, getBestWhatsAppPhone } from '@/utils/formatters'
 
 const DAYS_OF_WEEK_PT = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado']
 
@@ -284,7 +284,7 @@ export async function subscribePetToMensalidade(
 
     // Fetch pet + customer + plan data
     const [petRes, planRes] = await Promise.all([
-        supabase.from('pets').select('id, name, customer_id, customers(name, phone_1)').eq('id', petId).single(),
+        supabase.from('pets').select('id, name, customer_id, customers(name, phone_1, phone_2)').eq('id', petId).single(),
         supabase.from('service_packages').select('*, package_items(service_id, quantity, recurrence_type)').eq('id', planId).single()
     ])
 
@@ -390,7 +390,7 @@ export async function subscribePetToMensalidade(
         .order('scheduled_at', { ascending: true })
 
     // Send WhatsApp confirmation with all session dates
-    const customerPhone = (pet.customers as any)?.phone_1
+    const customerPhone = getBestWhatsAppPhone((pet.customers as any)?.phone_1, (pet.customers as any)?.phone_2)
     if (customerPhone && sessions && sessions.length > 0) {
         const dayNames = daysOfWeek ? daysOfWeek.map(d => DAYS_OF_WEEK_PT[d]).join(' e ') : ''
         const sessionList = sessions
@@ -615,7 +615,7 @@ export async function sendSubscriptionDueDateReminders(orgId?: string) {
         .from('customer_packages')
         .select(`
             id, total_price,
-            customers(name, phone_1),
+            customers(name, phone_1, phone_2),
             pets(name),
             service_packages(name, billing_day),
             org_id
@@ -666,7 +666,7 @@ export async function sendSubscriptionDueDateReminders(orgId?: string) {
         const customer = (sub.customers as any)
         const pet = (sub.pets as any)
         const plan = (sub.service_packages as any)
-        const phone = customer?.phone_1
+        const phone = getBestWhatsAppPhone(customer?.phone_1, customer?.phone_2)
 
         if (!phone) continue
 

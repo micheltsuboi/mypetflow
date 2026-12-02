@@ -14,6 +14,7 @@ import AppointmentCard from '@/components/ui/AppointmentCard'
 import ConfirmationModal from '@/components/ui/ConfirmationModal'
 import SendWhatsAppModal, { WhatsAppRecipient } from '@/components/SendWhatsAppModal'
 import PageHelpModal from '@/components/ui/PageHelpModal'
+import { getBestWhatsAppPhone } from '@/utils/formatters'
 
 interface Appointment {
     id: string
@@ -34,7 +35,7 @@ interface Appointment {
         name: string
         species: string
         breed: string | null
-        customers: { id: string, name: string, cpf_cnpj?: string, address?: string, neighborhood?: string, city?: string, email?: string, phone_1?: string }
+        customers: { id: string, name: string, cpf_cnpj?: string, address?: string, neighborhood?: string, city?: string, email?: string, phone_1?: string, phone_2?: string }
     }
     services: {
         name: string
@@ -109,7 +110,7 @@ export default function HospedagemPage() {
         const petObj = appt.pets as any
         const customer = petObj?.customers as any
         const tutorName = customer?.name || appt.customer_name || 'Tutor'
-        const tutorPhone = customer?.phone_1 || customer?.phone_2 || appt.customer_phone || ''
+        const tutorPhone = getBestWhatsAppPhone(customer?.phone_1, customer?.phone_2) || appt.customer_phone || ''
         
         let scheduledDate = ''
         let scheduledTime = ''
@@ -201,7 +202,7 @@ export default function HospedagemPage() {
                             is_subscription
                         )
                     ),
-                    pets ( name, species, breed, customers ( id, name, cpf_cnpj, address, neighborhood, city, email, phone_1 ) ),
+                    pets ( name, species, breed, customers ( id, name, cpf_cnpj, address, neighborhood, city, email, phone_1, phone_2 ) ),
                     services!inner ( 
                         name, 
                         base_price,
@@ -556,7 +557,7 @@ export default function HospedagemPage() {
                         codigo: '0508'
                     }}
                     petName={nfAppointment.pets?.name}
-                    tutorPhone={nfAppointment.pets?.customers?.phone_1}
+                    tutorPhone={getBestWhatsAppPhone(nfAppointment.pets?.customers?.phone_1, nfAppointment.pets?.customers?.phone_2)}
                     onClose={() => {
                         setShowNFModal(false)
                         setNfAppointment(null)

@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
-import { getFirstName } from '@/utils/formatters'
+import { getFirstName, getBestWhatsAppPhone } from '@/utils/formatters'
 
 // ==========================================
 // VACCINE CATALOG
@@ -409,7 +409,8 @@ export async function getAllPetVaccinations(filters?: { startDate?: string; endD
                     customers!inner (
                         id,
                         name,
-                        phone_1
+                        phone_1,
+                        phone_2
                     )
                 )
             `)
@@ -568,7 +569,7 @@ export async function sendVaccineReminders(orgId?: string, daysAhead: number = 7
             }
 
             const customer = pet?.customers
-            const phone = customer?.phone_1 || customer?.phone_2
+            const phone = getBestWhatsAppPhone(customer?.phone_1, customer?.phone_2)
             if (!phone) {
                 skipped++
                 continue

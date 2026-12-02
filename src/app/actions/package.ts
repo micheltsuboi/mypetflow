@@ -3,6 +3,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
+import { getBestWhatsAppPhone } from '@/utils/formatters'
 
 const DAYS_OF_WEEK_PT = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado']
 
@@ -295,9 +296,10 @@ export async function sellPackageToCustomer(prevState: ActionState, formData: Fo
 
     if (sessions && sessions.length > 0) {
         const { data: pet } = await supabase.from('pets').select('name').eq('id', pet_id).single()
-        const { data: customer } = await supabase.from('customers').select('phone_1').eq('id', customer_id).single()
+        const { data: customer } = await supabase.from('customers').select('phone_1, phone_2').eq('id', customer_id).single()
+        const bestPhone = getBestWhatsAppPhone(customer?.phone_1, customer?.phone_2)
 
-        if (customer?.phone_1) {
+        if (bestPhone) {
             const sessionList = sessions
                 .filter((s: any) => s.scheduled_at !== null)
                 .map((s: any) => {
@@ -320,7 +322,7 @@ export async function sellPackageToCustomer(prevState: ActionState, formData: Fo
 
             await sendWhatsAppMessage(
                 profile.org_id,
-                customer.phone_1,
+                bestPhone,
                 message,
                 'package-confirmation'
             )
@@ -430,7 +432,7 @@ export async function sellPackageToPet(
 
     const { data: petData, error: petError } = await supabase
         .from('pets')
-        .select('customer_id, name, customers(phone_1)')
+        .select('customer_id, name, customers(phone_1, phone_2)')
         .eq('id', petId)
         .single()
 
@@ -526,9 +528,10 @@ export async function sellPackageToPet(
         .eq('customer_package_id', customerPackage.id)
         .order('scheduled_at', { ascending: true })
 
-    const customerPhone = Array.isArray(petData.customers)
-        ? (petData.customers[0] as any)?.phone_1
-        : (petData.customers as any)?.phone_1
+    const customerObj = Array.isArray(petData.customers)
+        ? (petData.customers[0] as any)
+        : (petData.customers as any)
+    const customerPhone = getBestWhatsAppPhone(customerObj?.phone_1, customerObj?.phone_2)
 
     if (sessions && sessions.length > 0 && customerPhone) {
         const sessionList = sessions

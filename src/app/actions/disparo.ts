@@ -3,7 +3,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
-import { getFirstName } from '@/utils/formatters'
+import { getFirstName, getBestWhatsAppPhone } from '@/utils/formatters'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
 
 interface DisparoResponse {
@@ -61,7 +61,7 @@ export async function getDisparoConfig() {
       .from('customers')
       .select('*', { count: 'exact', head: true })
       .eq('org_id', profile.org_id)
-      .not('phone_1', 'is', null)
+      .or('phone_1.not.is.null,phone_2.not.is.null')
 
     if (countError) {
       return { success: false, error: 'Erro ao contar clientes cadastrados.' }
@@ -138,9 +138,9 @@ export async function iniciarDisparoMassa(messageTemplate: string): Promise<Disp
     // 2. Buscar todos os clientes com telefone cadastrado
     const { data: customers, error: customersError } = await adminSupabase
       .from('customers')
-      .select('name, phone_1')
+      .select('name, phone_1, phone_2')
       .eq('org_id', profile.org_id)
-      .not('phone_1', 'is', null)
+      .or('phone_1.not.is.null,phone_2.not.is.null')
 
     if (customersError || !customers) {
       return { success: false, message: 'Erro ao carregar clientes do banco de dados.' }
@@ -149,8 +149,11 @@ export async function iniciarDisparoMassa(messageTemplate: string): Promise<Disp
     // 3. Montar a lista de destinatários com a mensagem personalizada
     const recipients = customers
       .map(c => {
-        const phoneClean = (c.phone_1 || '').replace(/\D/g, '')
+        let phoneClean = getBestWhatsAppPhone(c.phone_1, c.phone_2).replace(/\D/g, '')
         if (!phoneClean || phoneClean.trim() === '') return null
+        if ((phoneClean.length === 11 || phoneClean.length === 12) && phoneClean.startsWith('0')) {
+          phoneClean = phoneClean.slice(1)
+        }
         
         // Formatar número para garantir DDI 55
         const phone55 = phoneClean.startsWith('55') ? phoneClean : '55' + phoneClean

@@ -32,6 +32,9 @@ export async function sendWhatsAppMessage(
     
     // Normalize phone number (must be just numbers, removing +, -, spaces, etc.)
     let normalizedPhone = phone.replace(/\D/g, '')
+    if ((normalizedPhone.length === 11 || normalizedPhone.length === 12) && normalizedPhone.startsWith('0')) {
+       normalizedPhone = normalizedPhone.slice(1)
+    }
     if (normalizedPhone.length >= 10 && !normalizedPhone.startsWith('55')) {
        normalizedPhone = '55' + normalizedPhone
     }

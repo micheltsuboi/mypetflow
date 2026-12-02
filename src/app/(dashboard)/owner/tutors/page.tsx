@@ -12,6 +12,7 @@ import { X } from 'lucide-react'
 import PageHelpModal from '@/components/ui/PageHelpModal'
 import Pagination from '@/components/ui/Pagination'
 import SendWhatsAppModal, { WhatsAppRecipient } from '@/components/SendWhatsAppModal'
+import { getBestWhatsAppPhone } from '@/utils/formatters'
 
 import { useDebounce } from '@/hooks/useDebounce'
 
@@ -69,7 +70,7 @@ export default function TutorsPage() {
         const petNames = tutor.pets?.map(p => p.name).join(', ') || ''
         setWhatsAppRecipient({
             name: tutor.name,
-            phone: tutor.phone_1 || tutor.phone_2 || '',
+            phone: getBestWhatsAppPhone(tutor.phone_1, tutor.phone_2),
             petName: petNames || undefined,
             customerId: tutor.id
         })
@@ -435,7 +436,7 @@ export default function TutorsPage() {
                                              <div>
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                                                     <span className={styles.userName}>{tutor.name}</span>
-                                                    {tutor.phone_1 && (
+                                                    {(tutor.phone_1 || tutor.phone_2) && (
                                                         <button
                                                             type="button"
                                                             onClick={(e) => {

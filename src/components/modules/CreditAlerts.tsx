@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import styles from './CreditAlerts.module.css'
+import { getBestWhatsAppPhone } from '@/utils/formatters'
 
 interface LowCreditAlert {
     credit_id: string
@@ -54,7 +55,8 @@ export default function CreditAlerts() {
                             name,
                             customers!inner (
                                 name,
-                                phone_1
+                                phone_1,
+                                phone_2
                             )
                         )
                     `)
@@ -80,7 +82,7 @@ export default function CreditAlerts() {
                         pet_id: credit.pet_id,
                         pet_name: pet?.name || 'Desconhecido',
                         customer_name: customer?.name || 'Desconhecido',
-                        customer_phone: customer?.phone_1 || null,
+                        customer_phone: getBestWhatsAppPhone(customer?.phone_1, customer?.phone_2) || null,
                         service_type: credit.service_type,
                         remaining: credit.remaining_quantity
                     }

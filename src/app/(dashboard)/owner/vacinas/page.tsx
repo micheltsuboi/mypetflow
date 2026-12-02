@@ -13,7 +13,7 @@ import {
 import { format } from 'date-fns'
 import { ptBR } from 'date-fns/locale'
 import InputMasked from '@/components/ui/InputMasked'
-import { getFirstName } from '@/utils/formatters'
+import { getFirstName, getBestWhatsAppPhone } from '@/utils/formatters'
 import { maskDate, parseDateToISO } from '@/utils/masks'
 import PageHelpModal from '@/components/ui/PageHelpModal'
 
@@ -395,7 +395,7 @@ export default function VacinasPage() {
                                             const expDateFormatted = pv.expiry_date ? format(new Date(pv.expiry_date + 'T12:00:00'), 'dd/MM/yyyy', { locale: ptBR }) : '-'
 
                                             // WhatsApp Link
-                                            const tutorPhone = pv.pets?.customers?.phone_1 || ''
+                                            const tutorPhone = getBestWhatsAppPhone(pv.pets?.customers?.phone_1, pv.pets?.customers?.phone_2)
                                             const tutorPhoneClean = tutorPhone.replace(/\D/g, '')
                                             const tutorPhoneFinal = tutorPhoneClean.startsWith('55') ? tutorPhoneClean : '55' + tutorPhoneClean
                                             const tutorFirstName = getFirstName(pv.pets?.customers?.name)

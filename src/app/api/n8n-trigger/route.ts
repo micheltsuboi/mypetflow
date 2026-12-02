@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { getBestWhatsAppPhone } from '@/utils/formatters'
 
 const supabaseAdmin = createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -51,7 +52,7 @@ export async function POST(req: NextRequest) {
     const petName = (appointment.pets as any)?.name ?? 'seu pet'
     const serviceName = (appointment.services as any)?.name ?? 'atendimento'
     const customer = appointment.customers as any
-    const tutorPhone = customer?.phone_1 || customer?.phone_2 || null
+    const tutorPhone = getBestWhatsAppPhone(customer?.phone_1, customer?.phone_2) || null
     const scheduledAt = appointment.scheduled_at
 
     const formattedDate = scheduledAt

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { FocusNfeApi } from '@/lib/focusnfe'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
+import { getBestWhatsAppPhone } from '@/utils/formatters'
 
 export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url)
@@ -115,21 +116,23 @@ export async function GET(req: NextRequest) {
                         if (nfExt.origem_tipo === 'atendimento' || nfExt.origem_tipo === 'banho_tosa') {
                             const { data: appt } = await supabase
                                 .from('appointments')
-                                .select('pets(name, customers(phone_1))')
+                                .select('pets(name, customers(phone_1, phone_2))')
                                 .eq('id', nfExt.origem_id)
                                 .single()
                             if (appt) {
-                                phone = (appt.pets as any)?.customers?.phone_1
+                                const cust = (appt.pets as any)?.customers
+                                phone = getBestWhatsAppPhone(cust?.phone_1, cust?.phone_2) || null
                                 petName = (appt.pets as any)?.name || 'seu pet'
                             }
                         } else if (nfExt.origem_tipo === 'venda' || nfExt.origem_tipo === 'pdv') {
                             const { data: order } = await supabase
                                 .from('orders')
-                                .select('pets(name, customers(phone_1))')
+                                .select('pets(name, customers(phone_1, phone_2))')
                                 .eq('id', nfExt.origem_id)
                                 .single()
                             if (order) {
-                                phone = (order.pets as any)?.customers?.phone_1
+                                const cust = (order.pets as any)?.customers
+                                phone = getBestWhatsAppPhone(cust?.phone_1, cust?.phone_2) || null
                                 petName = (order.pets as any)?.name || 'seu pet'
                             }
                         }

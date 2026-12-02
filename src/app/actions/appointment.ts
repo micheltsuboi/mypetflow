@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
-import { getFirstName } from '@/utils/formatters'
+import { getFirstName, getBestWhatsAppPhone } from '@/utils/formatters'
 
 interface CreateAppointmentState {
     message: string
@@ -776,18 +776,19 @@ export async function triggerNotification(orgId: string, customerId: string, mes
         const supabase = await createAdminClient()
         const { data: customer } = await supabase
             .from('customers')
-            .select('phone_1, name')
+            .select('phone_1, phone_2, name')
             .eq('id', customerId)
             .single()
 
-        console.log(`[triggerNotification] Customer phone: ${customer?.phone_1}, name: ${customer?.name}`)
+        const bestPhone = getBestWhatsAppPhone(customer?.phone_1, customer?.phone_2)
+        console.log(`[triggerNotification] Customer phones: p1=${customer?.phone_1}, p2=${customer?.phone_2}, selected=${bestPhone}, name=${customer?.name}`)
 
-        if (customer?.phone_1) {
+        if (bestPhone) {
             const mergedExtraData = {
-                tutorName: customer.name,
-                ...extraData
+                ...extraData,
+                tutorName: extraData?.tutorName || customer?.name
             }
-            const result = await sendWhatsAppMessage(orgId, customer.phone_1, message, path, mergedExtraData)
+            const result = await sendWhatsAppMessage(orgId, bestPhone, message, path, mergedExtraData)
             console.log(`[triggerNotification] sendWhatsAppMessage result:`, result)
         } else {
             console.warn(`[triggerNotification] No phone found for customer ${customerId}`)
@@ -900,7 +901,7 @@ export async function sendAppointmentRemindersTomorrow(orgId?: string, targetDat
         }
 
         const customer = (appt.pets as any)?.customers
-        const phone = customer?.phone_1 || customer?.phone_2
+        const phone = getBestWhatsAppPhone(customer?.phone_1, customer?.phone_2)
         if (!phone) {
             skipped++
             continue

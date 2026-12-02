@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
-import { getFirstName } from '@/utils/formatters'
+import { getFirstName, getBestWhatsAppPhone } from '@/utils/formatters'
 
 // ==========================================
 // VETERINARIANS
@@ -1194,7 +1194,7 @@ export async function createVetAlert({
                 const petName = pet?.name || 'seu pet'
                 const customerData = Array.isArray(pet?.customers) ? pet.customers[0] : pet?.customers;
                 const tutorName = getFirstName((customerData as any)?.name)
-                const phoneRaw = (customerData as any)?.phone_1 || (customerData as any)?.phone_2 || ''
+                const phoneRaw = getBestWhatsAppPhone((customerData as any)?.phone_1, (customerData as any)?.phone_2)
 
                 if (phoneRaw && phoneRaw.replace(/\D/g, '').length >= 8) {
                     const messageString = `Olá, ${tutorName}! 🐾\nNossa equipe de atendimento notou algo importante durante a visita do ${petName}: "${observation}".\n\nNossa equipe veterinária já foi sinalizada. Gostaria de agendar uma consulta para o(a) ${petName} ou falar com um de nossos especialistas?`

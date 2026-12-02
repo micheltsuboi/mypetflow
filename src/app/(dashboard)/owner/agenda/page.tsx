@@ -37,9 +37,13 @@ import { format } from 'date-fns'
 import PetSearchSelect from '@/components/ui/PetSearchSelect'
 import { searchTutorsForPDV, checkoutCart } from '@/app/actions/petshop'
 import PageHelpModal from '@/components/ui/PageHelpModal'
+import { getBestWhatsAppPhone } from '@/utils/formatters'
 
 interface Customer {
+    id?: string
     name: string
+    phone_1?: string | null
+    phone_2?: string | null
 }
 
 interface Pet {
@@ -178,7 +182,7 @@ function AgendaContent() {
         const petObj = appt.pets as any
         const customer = petObj?.customers as any
         const tutorName = customer?.name || appt.customer_name || 'Tutor'
-        const tutorPhone = customer?.phone_1 || customer?.phone_2 || appt.customer_phone || ''
+        const tutorPhone = getBestWhatsAppPhone(customer?.phone_1, customer?.phone_2) || appt.customer_phone || ''
         
         let scheduledDate = ''
         let scheduledTime = ''
@@ -359,7 +363,7 @@ function AgendaContent() {
                     calculated_price, final_price, discount_percent, discount_type, discount, payment_status, payment_method,
                     actual_check_in, actual_check_out, check_in_date, check_out_date,
                     is_package, package_credit_id,
-                    pets ( name, species, breed, perfume_allowed, accessories_allowed, special_care, is_adapted, customers ( name )),
+                    pets ( name, species, breed, perfume_allowed, accessories_allowed, special_care, is_adapted, customers ( id, name, phone_1, phone_2 )),
                     services ( id, name, duration_minutes, base_price, category_id, service_categories ( name, color, icon )),
                     package_sessions ( 
                         session_number, 

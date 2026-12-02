@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
+import { getBestWhatsAppPhone } from '@/utils/formatters'
 
 export async function POST(req: NextRequest) {
     try {
@@ -47,23 +48,25 @@ export async function POST(req: NextRequest) {
         if (nf.origem_tipo === 'atendimento' || nf.origem_tipo === 'banho_tosa') {
             const { data: appt } = await supabase
                 .from('appointments')
-                .select('pets(name, customers(phone_1))')
+                .select('pets(name, customers(phone_1, phone_2))')
                 .eq('id', nf.origem_id)
                 .single()
             
             if (appt) {
-                phone = (appt.pets as any)?.customers?.phone_1
+                const cust = (appt.pets as any)?.customers
+                phone = getBestWhatsAppPhone(cust?.phone_1, cust?.phone_2) || null
                 petName = (appt.pets as any)?.name || 'seu pet'
             }
         } else if (nf.origem_tipo === 'venda' || nf.origem_tipo === 'pdv') {
             const { data: order } = await supabase
                 .from('orders')
-                .select('pets(name, customers(phone_1))')
+                .select('pets(name, customers(phone_1, phone_2))')
                 .eq('id', nf.origem_id)
                 .single()
             
             if (order) {
-                phone = (order.pets as any)?.customers?.phone_1
+                const cust = (order.pets as any)?.customers
+                phone = getBestWhatsAppPhone(cust?.phone_1, cust?.phone_2) || null
                 petName = (order.pets as any)?.name || 'seu pet'
             }
         }
