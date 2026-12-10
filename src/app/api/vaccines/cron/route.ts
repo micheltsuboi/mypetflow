@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { sendVaccineReminders } from '@/app/actions/vaccine'
+import { checkBrazilCronWindow } from '@/lib/cron-guard'
 
 function isAuthorized(req: NextRequest): boolean {
     const userAgent = req.headers.get('user-agent') || ''
@@ -32,6 +33,20 @@ export async function GET(req: NextRequest) {
     }
 
     try {
+        const force = req.nextUrl.searchParams.get('force') === 'true'
+        if (!force) {
+            const windowCheck = checkBrazilCronWindow(9, 13)
+            if (!windowCheck.allowed) {
+                console.warn(`[API vaccines/cron GET] Disparo ignorado fora da janela (9h-13h BRT). Atual: ${windowCheck.currentTimeBRT} BRT`)
+                return NextResponse.json({
+                    success: true,
+                    skipped: true,
+                    count: 0,
+                    message: `Disparo automático ignorado: horário atual (${windowCheck.currentTimeBRT} BRT) fora da janela permitida (9h–13h BRT). Use force=true para forçar.`
+                })
+            }
+        }
+
         const orgId = req.nextUrl.searchParams.get('org_id') || undefined
 
         // Dispara com 7 dias de antecedência
@@ -61,6 +76,20 @@ export async function POST(req: NextRequest) {
 
     try {
         const body = await req.json().catch(() => ({}))
+        const force = body.force === true || req.nextUrl.searchParams.get('force') === 'true'
+        if (!force) {
+            const windowCheck = checkBrazilCronWindow(9, 13)
+            if (!windowCheck.allowed) {
+                console.warn(`[API vaccines/cron POST] Disparo ignorado fora da janela (9h-13h BRT). Atual: ${windowCheck.currentTimeBRT} BRT`)
+                return NextResponse.json({
+                    success: true,
+                    skipped: true,
+                    count: 0,
+                    message: `Disparo automático ignorado: horário atual (${windowCheck.currentTimeBRT} BRT) fora da janela permitida (9h–13h BRT). Use force=true para forçar.`
+                })
+            }
+        }
+
         const orgId = body.org_id
         const daysAhead = typeof body.days_ahead === 'number' ? body.days_ahead : 7
 
