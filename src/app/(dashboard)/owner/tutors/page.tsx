@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useActionState } from 'react'
 import Link from 'next/link'
 import styles from './page.module.css'
 import { createClient } from '@/lib/supabase/client'
-import { createTutor, updateTutor, deleteTutor } from '@/app/actions/tutor'
+import { createTutor, updateTutor, deleteTutor, checkDuplicateTutor, getTutorDeletionSummary } from '@/app/actions/tutor'
 import PlanGuard from '@/components/modules/PlanGuard'
 import { maskPhone, maskCPF, maskCNPJ, maskCEP } from '@/utils/masks'
 import DateInput from '@/components/ui/DateInput'
@@ -13,6 +13,7 @@ import PageHelpModal from '@/components/ui/PageHelpModal'
 import Pagination from '@/components/ui/Pagination'
 import SendWhatsAppModal, { WhatsAppRecipient } from '@/components/SendWhatsAppModal'
 import { getBestWhatsAppPhone } from '@/utils/formatters'
+import { TutorDuplicateMatch } from '@/utils/tutor-duplicates'
 
 import { useDebounce } from '@/hooks/useDebounce'
 
@@ -55,6 +56,12 @@ export default function TutorsPage() {
     const [cep, setCep] = useState('')
     const [cpfCnpj, setCpfCnpj] = useState('')
     const [hasCashbackModule, setHasCashbackModule] = useState(false)
+
+    // Prevenção de duplicidade e exclusão segura
+    const [duplicateMatches, setDuplicateMatches] = useState<TutorDuplicateMatch[]>([])
+    const [checkingDuplicates, setCheckingDuplicates] = useState(false)
+    const [confirmDuplicate, setConfirmDuplicate] = useState(false)
+    const [isDeleting, setIsDeleting] = useState(false)
 
     // Pagination & Sorting state
     const [currentPage, setCurrentPage] = useState(1)
@@ -189,7 +196,22 @@ export default function TutorsPage() {
                 .eq('org_id', profile.org_id)
 
             if (debouncedSearchTerm) {
-                query = query.or(`name.ilike.%${debouncedSearchTerm}%,email.ilike.%${debouncedSearchTerm}%,phone_1.ilike.%${debouncedSearchTerm}%,physical_file_number.ilike.%${debouncedSearchTerm}%`)
+                const cleanTerm = debouncedSearchTerm.replace(/[(),]/g, ' ').trim()
+                const digitsOnly = debouncedSearchTerm.replace(/\D/g, '')
+                const filters = [
+                    `name.ilike.%${cleanTerm}%`,
+                    `email.ilike.%${cleanTerm}%`,
+                    `phone_1.ilike.%${cleanTerm}%`,
+                    `phone_2.ilike.%${cleanTerm}%`,
+                    `cpf_cnpj.ilike.%${cleanTerm}%`,
+                    `physical_file_number.ilike.%${cleanTerm}%`
+                ]
+                if (digitsOnly.length >= 4 && digitsOnly !== cleanTerm) {
+                    filters.push(`phone_1.ilike.%${digitsOnly}%`)
+                    filters.push(`phone_2.ilike.%${digitsOnly}%`)
+                    filters.push(`cpf_cnpj.ilike.%${digitsOnly}%`)
+                }
+                query = query.or(filters.join(','))
             }
 
             // Busca os tutores (com limite para permitir ordenação natural de números mistos em fichas como '65 B12' vs '602')
@@ -276,8 +298,51 @@ export default function TutorsPage() {
             setPhone2('')
             setCep('')
             setCpfCnpj('')
+            setDuplicateMatches([])
+            setConfirmDuplicate(false)
+            setCheckingDuplicates(false)
         }
     }, [showModal])
+
+    // Verificação em tempo real de possível cadastro duplicado
+    useEffect(() => {
+        if (!showModal) return
+
+        const trimmedName = name.trim()
+        const cleanPhone1 = phone.replace(/\D/g, '')
+        const cleanPhone2 = phone2.replace(/\D/g, '')
+        const cleanCpf = cpfCnpj.replace(/\D/g, '')
+        const trimmedFile = physicalFileNumber.trim()
+
+        if (trimmedName.length < 3 && cleanPhone1.length < 8 && cleanPhone2.length < 8 && cleanCpf.length < 11 && trimmedFile.length < 1) {
+            setDuplicateMatches([])
+            setCheckingDuplicates(false)
+            return
+        }
+
+        let cancelled = false
+        setConfirmDuplicate(false)
+        const timer = setTimeout(async () => {
+            setCheckingDuplicates(true)
+            const res = await checkDuplicateTutor({
+                name: trimmedName,
+                phone,
+                phone_2: phone2,
+                cpf_cnpj: cpfCnpj,
+                physical_file_number: trimmedFile,
+                excludeId: selectedTutor?.id || null
+            })
+            if (!cancelled) {
+                setDuplicateMatches(res.success ? res.matches : [])
+                setCheckingDuplicates(false)
+            }
+        }, 400)
+
+        return () => {
+            cancelled = true
+            clearTimeout(timer)
+        }
+    }, [showModal, name, phone, phone2, cpfCnpj, physicalFileNumber, selectedTutor?.id])
 
     // Success/Error Handling
     useEffect(() => {
@@ -316,6 +381,8 @@ export default function TutorsPage() {
         setCity(tutor.city || '')
         setInstagram(tutor.instagram || '')
         setBirthDate(tutor.birth_date || undefined)
+        setDuplicateMatches([])
+        setConfirmDuplicate(false)
         setShowModal(true)
     }
 
@@ -334,22 +401,47 @@ export default function TutorsPage() {
         setCity('')
         setInstagram('')
         setBirthDate(undefined)
+        setDuplicateMatches([])
+        setConfirmDuplicate(false)
         setShowModal(true)
     }
 
 
     const handleDelete = async () => {
-        if (!selectedTutor) return
-        if (!confirm('Tem certeza que deseja excluir este tutor? Esta ação não pode ser desfeita.')) return
+        if (!selectedTutor || isDeleting) return
 
-        const res = await deleteTutor(selectedTutor.id)
-        if (res.success) {
-            alert(res.message)
-            setShowModal(false)
-            setSelectedTutor(null)
-            fetchTutors()
-        } else {
-            alert(res.message)
+        setIsDeleting(true)
+        try {
+            const summary = await getTutorDeletionSummary(selectedTutor.id)
+            const links: string[] = []
+            if (summary.petsCount > 0) {
+                const namesPreview = summary.petNames.slice(0, 5).join(', ')
+                links.push(`• ${summary.petsCount} pet(s) cadastrado(s)${namesPreview ? ` (${namesPreview})` : ''}`)
+            }
+            if (summary.appointmentsCount > 0) {
+                links.push(`• ${summary.appointmentsCount} agendamento(s) / atendimento(s)`)
+            }
+            if (summary.packagesCount > 0) {
+                links.push(`• ${summary.packagesCount} pacote(s) / mensalidade(s)`)
+            }
+
+            const confirmMsg = links.length > 0
+                ? `Atenção! O tutor "${selectedTutor.name}" possui os seguintes vínculos que também serão excluídos permanentemente:\n\n${links.join('\n')}\n\nDeseja realmente excluir este tutor e todos esses registros? Esta ação não pode ser desfeita.`
+                : `Tem certeza que deseja excluir o tutor "${selectedTutor.name}"? Esta ação não pode ser desfeita.`
+
+            if (!confirm(confirmMsg)) return
+
+            const res = await deleteTutor(selectedTutor.id)
+            if (res.success) {
+                alert(res.message)
+                setShowModal(false)
+                setSelectedTutor(null)
+                fetchTutors()
+            } else {
+                alert(res.message)
+            }
+        } finally {
+            setIsDeleting(false)
         }
     }
 
@@ -381,7 +473,7 @@ export default function TutorsPage() {
                 <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
                     <input
                         type="text"
-                        placeholder="🔍 Buscar tutor por nome, email, telefone ou nº da ficha..."
+                        placeholder="🔍 Buscar tutor por nome, CPF, email, telefone ou nº da ficha..."
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
                         className={styles.input}
@@ -558,6 +650,7 @@ export default function TutorsPage() {
 
                             <form action={selectedTutor ? updateAction : createAction}>
                                 {selectedTutor && <input type="hidden" name="id" value={selectedTutor.id} />}
+                                <input type="hidden" name="confirmDuplicate" value={confirmDuplicate ? 'true' : 'false'} />
 
                                  <div className={styles.formGrid}>
                                     <div className={`${styles.formGroup} ${styles.fullWidth}`}>
@@ -699,26 +792,147 @@ export default function TutorsPage() {
                                     </div>
                                 </div>
 
-                                <div className={styles.modalActions} style={{ justifyContent: 'space-between' }}>
-                                    <div>
-                                        {selectedTutor && (
-                                            <button
-                                                type="button"
-                                                className={styles.cancelBtn}
-                                                style={{ color: 'red', borderColor: 'red', background: 'rgba(255,0,0,0.05)' }}
-                                                onClick={handleDelete}
-                                            >
-                                                Excluir
+                                <div className={styles.modalActions} style={{ flexDirection: 'column', gap: '1rem', alignItems: 'stretch' }}>
+                                    {checkingDuplicates && (
+                                        <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
+                                            🔎 Verificando possíveis cadastros duplicados...
+                                        </div>
+                                    )}
+
+                                    {duplicateMatches.length > 0 && (() => {
+                                        const hasBlocking = duplicateMatches.some(m => m.isBlocking)
+                                        const hasConfirmable = duplicateMatches.some(m => m.requiresConfirmation)
+                                        return (
+                                            <div style={{
+                                                padding: '0.9rem 1rem',
+                                                borderRadius: '10px',
+                                                border: hasBlocking ? '1px solid rgba(239, 68, 68, 0.5)' : '1px solid rgba(245, 158, 11, 0.5)',
+                                                background: hasBlocking ? 'rgba(239, 68, 68, 0.08)' : 'rgba(245, 158, 11, 0.09)',
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                gap: '0.65rem'
+                                            }}>
+                                                <div style={{
+                                                    fontWeight: 700,
+                                                    fontSize: '0.92rem',
+                                                    color: hasBlocking ? '#dc2626' : '#b45309'
+                                                }}>
+                                                    {hasBlocking
+                                                        ? '🚫 CPF/CNPJ já cadastrado no sistema'
+                                                        : '⚠️ Possível tutor já cadastrado'}
+                                                </div>
+
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                                                    {duplicateMatches.map((match) => (
+                                                        <div key={match.tutor.id} style={{
+                                                            display: 'flex',
+                                                            flexWrap: 'wrap',
+                                                            justifyContent: 'space-between',
+                                                            alignItems: 'center',
+                                                            gap: '0.5rem',
+                                                            padding: '0.6rem 0.75rem',
+                                                            borderRadius: '8px',
+                                                            background: 'rgba(255, 255, 255, 0.75)',
+                                                            border: '1px solid rgba(148, 163, 184, 0.35)'
+                                                        }}>
+                                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                                                <strong style={{ fontSize: '0.9rem', color: '#0f172a' }}>
+                                                                    {match.tutor.name}
+                                                                </strong>
+                                                                <span style={{ fontSize: '0.78rem', color: '#475569' }}>
+                                                                    {match.tutor.physical_file_number ? `Ficha: ${match.tutor.physical_file_number} • ` : ''}
+                                                                    {match.tutor.phone_1 ? `Tel: ${maskPhone(match.tutor.phone_1)}` : 'Sem tel.'}
+                                                                    {match.tutor.cpf_cnpj ? ` • CPF/CNPJ: ${match.tutor.cpf_cnpj}` : ''}
+                                                                </span>
+                                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '2px' }}>
+                                                                    {match.reasons.map(reason => (
+                                                                        <span key={reason} style={{
+                                                                            fontSize: '0.72rem',
+                                                                            fontWeight: 600,
+                                                                            padding: '2px 7px',
+                                                                            borderRadius: '999px',
+                                                                            background: match.isBlocking ? 'rgba(239, 68, 68, 0.14)' : 'rgba(245, 158, 11, 0.18)',
+                                                                            color: match.isBlocking ? '#b91c1c' : '#92400e'
+                                                                        }}>
+                                                                            {reason}
+                                                                        </span>
+                                                                    ))}
+                                                                </div>
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleRowClick(match.tutor as Customer)}
+                                                                style={{
+                                                                    padding: '6px 12px',
+                                                                    borderRadius: '7px',
+                                                                    border: '1px solid #0ea5e9',
+                                                                    background: '#0ea5e9',
+                                                                    color: '#fff',
+                                                                    fontSize: '0.8rem',
+                                                                    fontWeight: 600,
+                                                                    cursor: 'pointer'
+                                                                }}
+                                                            >
+                                                                Abrir cadastro existente
+                                                            </button>
+                                                        </div>
+                                                    ))}
+                                                </div>
+
+                                                {!selectedTutor && !hasBlocking && hasConfirmable && (
+                                                    <label style={{
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '8px',
+                                                        fontSize: '0.84rem',
+                                                        fontWeight: 600,
+                                                        color: '#78350f',
+                                                        cursor: 'pointer',
+                                                        marginTop: '2px'
+                                                    }}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={confirmDuplicate}
+                                                            onChange={(e) => setConfirmDuplicate(e.target.checked)}
+                                                        />
+                                                        Confirmo que é outro tutor diferente e desejo cadastrar mesmo assim
+                                                    </label>
+                                                )}
+                                            </div>
+                                        )
+                                    })()}
+
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+                                        <div>
+                                            {selectedTutor && (
+                                                <button
+                                                    type="button"
+                                                    className={styles.cancelBtn}
+                                                    style={{ color: 'red', borderColor: 'red', background: 'rgba(255,0,0,0.05)' }}
+                                                    onClick={handleDelete}
+                                                    disabled={isDeleting || isPending}
+                                                >
+                                                    {isDeleting ? 'Excluindo...' : 'Excluir'}
+                                                </button>
+                                            )}
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '1rem' }}>
+                                            <button type="button" className={styles.cancelBtn} onClick={() => setShowModal(false)} disabled={isPending || isDeleting}>
+                                                Cancelar
                                             </button>
-                                        )}
-                                    </div>
-                                    <div style={{ display: 'flex', gap: '1rem' }}>
-                                        <button type="button" className={styles.cancelBtn} onClick={() => setShowModal(false)} disabled={isPending}>
-                                            Cancelar
-                                        </button>
-                                        <button type="submit" className={styles.submitButton} disabled={isPending}>
-                                            {isPending ? 'Salvando...' : (selectedTutor ? 'Salvar Alterações' : 'Cadastrar Tutor')}
-                                        </button>
+                                            <button
+                                                type="submit"
+                                                className={styles.submitButton}
+                                                disabled={
+                                                    isPending ||
+                                                    isDeleting ||
+                                                    duplicateMatches.some(m => m.isBlocking) ||
+                                                    (!selectedTutor && duplicateMatches.some(m => m.requiresConfirmation) && !confirmDuplicate)
+                                                }
+                                            >
+                                                {isPending ? 'Salvando...' : (selectedTutor ? 'Salvar Alterações' : 'Cadastrar Tutor')}
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             </form>

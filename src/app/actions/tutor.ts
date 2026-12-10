@@ -3,10 +3,68 @@
 import { createClient } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
+import {
+    findMatchingDuplicateTutors,
+    normalizeTutorCpfCnpj,
+    normalizeTutorPhone,
+    normalizeTutorText,
+    TutorDuplicateCandidate,
+    TutorDuplicateMatch
+} from '@/utils/tutor-duplicates'
 
 interface CreateTutorState {
     message: string
     success: boolean
+}
+
+export async function checkDuplicateTutor(params: {
+    name?: string
+    phone?: string
+    phone_2?: string
+    cpf_cnpj?: string
+    physical_file_number?: string
+    excludeId?: string | null
+}): Promise<{ success: boolean; matches: TutorDuplicateMatch[] }> {
+    try {
+        const supabase = await createClient()
+        const { data: { user } } = await supabase.auth.getUser()
+        if (!user) return { success: false, matches: [] }
+
+        const { data: profile } = await supabase
+            .from('profiles')
+            .select('org_id')
+            .eq('id', user.id)
+            .single()
+
+        if (!profile?.org_id) return { success: false, matches: [] }
+
+        const hasName = normalizeTutorText(params.name).length >= 3
+        const hasPhone = normalizeTutorPhone(params.phone).length >= 8 || normalizeTutorPhone(params.phone_2).length >= 8
+        const hasCpf = normalizeTutorCpfCnpj(params.cpf_cnpj).length >= 11
+        const hasFile = (params.physical_file_number || '').trim().length >= 1
+
+        if (!hasName && !hasPhone && !hasCpf && !hasFile) {
+            return { success: true, matches: [] }
+        }
+
+        const supabaseAdmin = createAdminClient()
+        const { data: customers, error } = await supabaseAdmin
+            .from('customers')
+            .select('id, name, email, phone_1, phone_2, cep, address, neighborhood, city, cpf_cnpj, instagram, birth_date, physical_file_number, user_id, created_at, pets(name)')
+            .eq('org_id', profile.org_id)
+            .limit(5000)
+
+        if (error || !customers) {
+            console.error('[checkDuplicateTutor] Erro ao consultar tutores:', error)
+            return { success: false, matches: [] }
+        }
+
+        const matches = findMatchingDuplicateTutors(customers as TutorDuplicateCandidate[], params)
+        return { success: true, matches }
+    } catch (error) {
+        console.error('[checkDuplicateTutor] Erro inesperado:', error)
+        return { success: false, matches: [] }
+    }
 }
 
 export async function createTutor(prevState: CreateTutorState, formData: FormData) {
@@ -29,8 +87,8 @@ export async function createTutor(prevState: CreateTutorState, formData: FormDat
     }
 
     // 2. Extract Data
-    const name = formData.get('name') as string
-    const email = formData.get('email') as string
+    const name = ((formData.get('name') as string) || '').trim()
+    const email = ((formData.get('email') as string) || '').trim()
     const password = formData.get('password') as string
     const phone = formData.get('phone') as string
     const phone_2 = formData.get('phone_2') as string
@@ -40,8 +98,9 @@ export async function createTutor(prevState: CreateTutorState, formData: FormDat
     const neighborhood = formData.get('neighborhood') as string
     const city = formData.get('city') as string
     const instagram = formData.get('instagram') as string
-    const cpf_cnpj = formData.get('cpf_cnpj') as string
-    const physical_file_number = formData.get('physical_file_number') as string
+    const cpf_cnpj = ((formData.get('cpf_cnpj') as string) || '').trim()
+    const physical_file_number = ((formData.get('physical_file_number') as string) || '').trim()
+    const confirmDuplicate = formData.get('confirmDuplicate') === 'true'
 
     if (!name || !phone) {
         return { message: 'Nome e Telefone são obrigatórios.', success: false }
@@ -49,6 +108,43 @@ export async function createTutor(prevState: CreateTutorState, formData: FormDat
 
     let authUserId: string | null = null;
     const supabaseAdmin = createAdminClient()
+
+    // 2.1 Prevenção de cadastro duplicado na mesma organização
+    const { data: existingCustomers } = await supabaseAdmin
+        .from('customers')
+        .select('id, name, phone_1, phone_2, cpf_cnpj, physical_file_number')
+        .eq('org_id', profile.org_id)
+        .limit(5000)
+
+    if (existingCustomers && existingCustomers.length > 0) {
+        const matches = findMatchingDuplicateTutors(existingCustomers as TutorDuplicateCandidate[], {
+            name,
+            phone,
+            phone_2,
+            cpf_cnpj,
+            physical_file_number
+        })
+
+        const blockingMatch = matches.find(m => m.isBlocking)
+        if (blockingMatch) {
+            const fichaInfo = blockingMatch.tutor.physical_file_number ? ` (Ficha ${blockingMatch.tutor.physical_file_number})` : ''
+            return {
+                message: `Já existe um tutor cadastrado com este CPF/CNPJ: ${blockingMatch.tutor.name}${fichaInfo}. Abra o cadastro existente em vez de duplicar.`,
+                success: false
+            }
+        }
+
+        if (!confirmDuplicate) {
+            const confirmMatch = matches.find(m => m.requiresConfirmation)
+            if (confirmMatch) {
+                const fichaInfo = confirmMatch.tutor.physical_file_number ? ` (Ficha ${confirmMatch.tutor.physical_file_number})` : ''
+                return {
+                    message: `Possível cadastro duplicado detectado (${confirmMatch.reasons.join(', ')}): ${confirmMatch.tutor.name}${fichaInfo}. Verifique o cadastro existente ou marque a confirmação para cadastrar mesmo assim.`,
+                    success: false
+                }
+            }
+        }
+    }
 
     // 3. Create User with Admin Client ONLY if email AND password are provided
     if (email && password) {
@@ -134,8 +230,8 @@ export async function updateTutor(prevState: CreateTutorState, formData: FormDat
 
     // Extract Data
     const id = formData.get('id') as string
-    const name = formData.get('name') as string
-    const email = formData.get('email') as string
+    const name = ((formData.get('name') as string) || '').trim()
+    const email = ((formData.get('email') as string) || '').trim()
     const password = formData.get('password') as string // Optional
     const phone = formData.get('phone') as string
     const phone_2 = formData.get('phone_2') as string
@@ -145,17 +241,41 @@ export async function updateTutor(prevState: CreateTutorState, formData: FormDat
     const neighborhood = formData.get('neighborhood') as string
     const city = formData.get('city') as string
     const instagram = formData.get('instagram') as string
-    const cpf_cnpj = formData.get('cpf_cnpj') as string
-    const physical_file_number = formData.get('physical_file_number') as string
+    const cpf_cnpj = ((formData.get('cpf_cnpj') as string) || '').trim()
+    const physical_file_number = ((formData.get('physical_file_number') as string) || '').trim()
 
     if (!id) return { message: 'ID do tutor não fornecido.', success: false }
 
-    // 1. Get current tutor data to check user_id
+    // 1. Get current tutor data to check user_id and org_id
     const { data: currentTutor } = await supabaseAdmin
         .from('customers')
-        .select('user_id, email')
+        .select('user_id, email, org_id')
         .eq('id', id)
         .single()
+
+    // 1.1 Impede duplicar CPF/CNPJ de outro tutor da mesma organização
+    if (normalizeTutorCpfCnpj(cpf_cnpj) && currentTutor?.org_id) {
+        const { data: orgCustomers } = await supabaseAdmin
+            .from('customers')
+            .select('id, name, phone_1, phone_2, cpf_cnpj, physical_file_number')
+            .eq('org_id', currentTutor.org_id)
+            .limit(5000)
+
+        if (orgCustomers) {
+            const matches = findMatchingDuplicateTutors(orgCustomers as TutorDuplicateCandidate[], {
+                cpf_cnpj,
+                excludeId: id
+            })
+            const blockingMatch = matches.find(m => m.isBlocking)
+            if (blockingMatch) {
+                const fichaInfo = blockingMatch.tutor.physical_file_number ? ` (Ficha ${blockingMatch.tutor.physical_file_number})` : ''
+                return {
+                    message: `Este CPF/CNPJ já está cadastrado no tutor ${blockingMatch.tutor.name}${fichaInfo}.`,
+                    success: false
+                }
+            }
+        }
+    }
 
     let userId = currentTutor?.user_id
 
@@ -248,6 +368,62 @@ export async function updateTutor(prevState: CreateTutorState, formData: FormDat
     return { message: 'Tutor atualizado com sucesso!', success: true }
 }
 
+export async function getTutorDeletionSummary(id: string) {
+    try {
+        const supabase = await createClient()
+        const { data: { user } } = await supabase.auth.getUser()
+        if (!user) return { success: false, petsCount: 0, petNames: [] as string[], appointmentsCount: 0, packagesCount: 0 }
+
+        const supabaseAdmin = createAdminClient()
+        const { data: profile } = await supabaseAdmin
+            .from('profiles')
+            .select('org_id, role')
+            .eq('id', user.id)
+            .single()
+
+        const { data: tutor } = await supabaseAdmin
+            .from('customers')
+            .select('id, org_id')
+            .eq('id', id)
+            .single()
+
+        if (!tutor || !profile || (profile.role !== 'superadmin' && tutor.org_id !== profile.org_id)) {
+            return { success: false, petsCount: 0, petNames: [] as string[], appointmentsCount: 0, packagesCount: 0 }
+        }
+
+        const { data: pets } = await supabaseAdmin
+            .from('pets')
+            .select('id, name')
+            .eq('customer_id', id)
+
+        const petIds = (pets || []).map(p => p.id)
+        const petNames = (pets || []).map(p => p.name).filter(Boolean)
+
+        const [apptsByCustRes, apptsByPetRes, pkgsRes] = await Promise.all([
+            supabaseAdmin.from('appointments').select('id').eq('customer_id', id),
+            petIds.length > 0
+                ? supabaseAdmin.from('appointments').select('id').in('pet_id', petIds)
+                : Promise.resolve({ data: [] as { id: string }[] }),
+            supabaseAdmin.from('customer_packages').select('id', { count: 'exact', head: true }).eq('customer_id', id)
+        ])
+
+        const apptIdSet = new Set<string>()
+        for (const a of apptsByCustRes.data || []) apptIdSet.add(a.id)
+        for (const a of apptsByPetRes.data || []) apptIdSet.add(a.id)
+
+        return {
+            success: true,
+            petsCount: petIds.length,
+            petNames,
+            appointmentsCount: apptIdSet.size,
+            packagesCount: pkgsRes.count || 0
+        }
+    } catch (err) {
+        console.error('[getTutorDeletionSummary] Erro:', err)
+        return { success: false, petsCount: 0, petNames: [] as string[], appointmentsCount: 0, packagesCount: 0 }
+    }
+}
+
 export async function deleteTutor(id: string) {
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
@@ -255,11 +431,109 @@ export async function deleteTutor(id: string) {
 
     const supabaseAdmin = createAdminClient()
 
-    // Get user_id before deleting to clean up Auth user if desired
-    // For now, we only delete the Customer card. Deleting Auth User is risky if they have other access.
-    // But since "Tutor" is usually a role, maybe we should? 
-    // Let's stick to deleting the business record 'customers'. RLS rules will handle visibility.
+    const { data: profile } = await supabaseAdmin
+        .from('profiles')
+        .select('org_id, role')
+        .eq('id', user.id)
+        .single()
 
+    if (!profile || !['superadmin', 'admin', 'owner', 'staff'].includes(profile.role)) {
+        return { message: 'Permissão negada para excluir tutores.', success: false }
+    }
+
+    const { data: tutor } = await supabaseAdmin
+        .from('customers')
+        .select('id, org_id')
+        .eq('id', id)
+        .single()
+
+    if (!tutor) {
+        return { message: 'Tutor não encontrado.', success: false }
+    }
+
+    if (profile.role !== 'superadmin' && tutor.org_id !== profile.org_id) {
+        return { message: 'Não autorizado para esta organização.', success: false }
+    }
+
+    // 1. Buscar pets e agendamentos vinculados ao tutor para limpar FKs antes de excluir
+    const { data: pets } = await supabaseAdmin
+        .from('pets')
+        .select('id')
+        .eq('customer_id', id)
+
+    const petIds = (pets || []).map(p => p.id)
+
+    const [apptsByCustRes, apptsByPetRes] = await Promise.all([
+        supabaseAdmin.from('appointments').select('id').eq('customer_id', id),
+        petIds.length > 0
+            ? supabaseAdmin.from('appointments').select('id').in('pet_id', petIds)
+            : Promise.resolve({ data: [] as { id: string }[] })
+    ])
+
+    const apptIds = Array.from(new Set([
+        ...(apptsByCustRes.data || []).map(a => a.id),
+        ...(apptsByPetRes.data || []).map(a => a.id)
+    ]))
+
+    if (apptIds.length > 0) {
+        await supabaseAdmin
+            .from('package_sessions')
+            .update({ appointment_id: null, status: 'pending', scheduled_at: null })
+            .in('appointment_id', apptIds)
+
+        await supabaseAdmin
+            .from('vet_consultations')
+            .update({ appointment_id: null })
+            .in('appointment_id', apptIds)
+
+        await supabaseAdmin.from('daily_reports').delete().in('appointment_id', apptIds)
+        await supabaseAdmin.from('appointment_daily_reports').delete().in('appointment_id', apptIds)
+        await supabaseAdmin.from('vet_alerts').delete().in('appointment_id', apptIds)
+        await supabaseAdmin.from('financial_transactions').delete().in('reference_id', apptIds)
+
+        const { data: nfs } = await supabaseAdmin
+            .from('notas_fiscais')
+            .select('id, referencia, retorno_focus')
+            .in('origem_id', apptIds)
+            .eq('origem_tipo', 'agendamento')
+
+        if (nfs) {
+            for (const nf of nfs) {
+                if (nf.referencia) {
+                    const currentFocusData = (nf.retorno_focus && typeof nf.retorno_focus === 'object') ? nf.retorno_focus : {}
+                    await supabaseAdmin
+                        .from('notas_fiscais')
+                        .update({
+                            retorno_focus: { ...currentFocusData, _sistema_oculto: true }
+                        })
+                        .eq('id', nf.id)
+                } else {
+                    await supabaseAdmin.from('notas_fiscais').delete().eq('id', nf.id)
+                }
+            }
+        }
+
+        const { error: apptDelErr } = await supabaseAdmin
+            .from('appointments')
+            .delete()
+            .in('id', apptIds)
+
+        if (apptDelErr) {
+            console.error('Erro ao excluir agendamentos do tutor:', apptDelErr)
+            return { message: `Erro ao limpar agendamentos do tutor: ${apptDelErr.message}`, success: false }
+        }
+    }
+
+    // 2. Limpar registros de cashback que referenciam customers(id) sem CASCADE
+    await supabaseAdmin.from('cashback_history').delete().eq('tutor_id', id)
+    await supabaseAdmin.from('cashback_transactions').delete().eq('tutor_id', id)
+    await supabaseAdmin.from('cashbacks').delete().eq('tutor_id', id)
+
+    // 3. Desvincular pedidos PDV e solicitações de laboratório (preservando histórico)
+    await supabaseAdmin.from('orders').update({ customer_id: null }).eq('customer_id', id)
+    await supabaseAdmin.from('lab_requests').update({ tutor_id: null }).eq('tutor_id', id)
+
+    // 4. Excluir tutor (pets, customer_packages, etc. possuem ON DELETE CASCADE)
     const { error } = await supabaseAdmin
         .from('customers')
         .delete()
@@ -271,6 +545,11 @@ export async function deleteTutor(id: string) {
     }
 
     revalidatePath('/owner/tutors')
+    revalidatePath('/owner/pets')
+    revalidatePath('/owner/agenda')
+    revalidatePath('/owner/banho-tosa')
+    revalidatePath('/owner/creche')
+    revalidatePath('/owner/hospedagem')
     return { message: 'Tutor excluído com sucesso!', success: true }
 }
 
