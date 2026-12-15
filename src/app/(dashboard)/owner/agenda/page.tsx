@@ -38,6 +38,14 @@ import PetSearchSelect from '@/components/ui/PetSearchSelect'
 import { searchTutorsForPDV, checkoutCart } from '@/app/actions/petshop'
 import PageHelpModal from '@/components/ui/PageHelpModal'
 import { getBestWhatsAppPhone } from '@/utils/formatters'
+import {
+    formatLocalDate,
+    getMonthGridRange,
+    getFutureMonthStartsInRange,
+    stepDateByViewMode,
+    buildProjectedSubscriptionAppointments,
+    SubscriptionProjectionSource
+} from '@/utils/agenda-helpers'
 
 interface Customer {
     id?: string
@@ -103,6 +111,8 @@ interface Appointment {
     session_number?: number
     total_sessions?: number
     veterinarian_id?: string | null
+    is_projected_subscription?: boolean
+    subscription_package_id?: string
 }
 
 interface ScheduleBlock {
@@ -220,7 +230,17 @@ function AgendaContent() {
 
     const [selectedDate, setSelectedDate] = useState<string>(todayStr)
     const [viewMode, setViewMode] = useState<'day' | 'week' | 'month'>('month')
+    const [isMobile, setIsMobile] = useState(false)
     const [loading, setLoading] = useState(true)
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return
+        const mq = window.matchMedia('(max-width: 768px)')
+        const update = () => setIsMobile(mq.matches)
+        update()
+        mq.addEventListener('change', update)
+        return () => mq.removeEventListener('change', update)
+    }, [])
     const [searchTerm, setSearchTerm] = useState('')
 
     const [categoryFilter, setCategoryFilter] = useState<string>('')
@@ -315,28 +335,27 @@ function AgendaContent() {
 
             // Calculate Date Range based on viewMode
             const [y, m, d] = selectedDate.split('-').map(Number)
-            let start = new Date(y, m - 1, d)
-            let end = new Date(y, m - 1, d)
+            let start = new Date(y, m - 1, d, 0, 0, 0, 0)
+            let end = new Date(y, m - 1, d, 23, 59, 59, 999)
 
             if (viewMode === 'day') {
-                end.setHours(23, 59, 59)
+                // já configurado de 00:00:00.000 até 23:59:59.999
             } else if (viewMode === 'week') {
                 const day = start.getDay()
                 const diff = start.getDate() - day + (day === 0 ? -6 : 1)
-                start.setDate(diff)
-                end = new Date(start)
-                end.setDate(start.getDate() + 6)
-                end.setHours(23, 59, 59)
+                start = new Date(y, m - 1, diff, 0, 0, 0, 0)
+                end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6, 23, 59, 59, 999)
             } else {
-                start.setDate(1)
-                end = new Date(start.getFullYear(), start.getMonth() + 1, 0)
-                end.setHours(23, 59, 59)
+                const { gridStart, gridEnd } = getMonthGridRange(y, m - 1)
+                start = gridStart
+                end = gridEnd
             }
 
             const startDateStr = start.toISOString()
             const endDateStr = end.toISOString()
-            const startDayStr = startDateStr.split('T')[0]
-            const endDayStr = endDateStr.split('T')[0]
+            const startDayStr = formatLocalDate(start)
+            const endDayStr = formatLocalDate(end)
+            const futureMonthStarts = getFutureMonthStartsInRange(start, end, todayStr)
 
             // Preparar todas as promises para executar em paralelo
             const vetsPromise = getVeterinarians()
@@ -372,9 +391,20 @@ function AgendaContent() {
                     )
                 `).eq('org_id', profile.org_id).or(`and(scheduled_at.gte.${startDateStr},scheduled_at.lte.${endDateStr}),and(check_in_date.lte.${endDayStr},check_out_date.gte.${startDayStr})`).neq('status', 'cancelled')
 
+            const futureSubsPromise = futureMonthStarts.length > 0
+                ? supabase.from('customer_packages').select(`
+                    id, pet_id, total_price, preferred_day_of_week, preferred_days_of_week, preferred_time,
+                    pets ( id, name, species, breed, perfume_allowed, accessories_allowed, special_care, is_adapted, customers ( id, name, phone_1, phone_2 ) ),
+                    package_credits (
+                        service_id, total_quantity, preferred_days_of_week, preferred_time, recurrence_type,
+                        services ( id, name, duration_minutes, base_price, category_id, service_categories ( name, color, icon ) )
+                    )
+                `).eq('org_id', profile.org_id).eq('is_subscription', true).eq('is_active', true).eq('paused', false)
+                : Promise.resolve({ data: null, error: null })
+
             // Aguardar todas de uma vez
-            const [vetsRes, petsRes, servicesRes, blocksRes, apptsRes, txsRes] = await Promise.all([
-                vetsPromise, petsPromise, servicesPromise, blocksPromise, apptsPromise, txsPromise
+            const [vetsRes, petsRes, servicesRes, blocksRes, apptsRes, txsRes, futureSubsRes] = await Promise.all([
+                vetsPromise, petsPromise, servicesPromise, blocksPromise, apptsPromise, txsPromise, futureSubsPromise
             ])
 
             // Processar resultados
@@ -503,6 +533,48 @@ function AgendaContent() {
                 })
 
                 let filteredAppts = processedAppts as Appointment[]
+
+                // Projetar sessões futuras de mensalidades ativas que ainda não viraram o mês
+                if (futureMonthStarts.length > 0 && futureSubsRes?.data && futureSubsRes.data.length > 0) {
+                    const subsList = futureSubsRes.data as unknown as SubscriptionProjectionSource[]
+                    const subIds = subsList.map(s => s.id)
+                    const existingSessionKeys = new Set<string>()
+
+                    if (subIds.length > 0) {
+                        const { data: futureSessions } = await supabase
+                            .from('package_sessions')
+                            .select('customer_package_id, service_id, period_start')
+                            .in('customer_package_id', subIds)
+                            .in('period_start', futureMonthStarts)
+
+                        futureSessions?.forEach((fs: any) => {
+                            if (fs.period_start) {
+                                existingSessionKeys.add(`${fs.customer_package_id}|${fs.service_id}|${fs.period_start}`)
+                            }
+                        })
+                    }
+
+                    const existingApptKeys = new Set<string>()
+                    processedAppts.forEach((a: any) => {
+                        if (a.scheduled_at && a.pet_id && a.service_id) {
+                            const dStr = new Date(a.scheduled_at).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })
+                            existingApptKeys.add(`${a.pet_id}|${a.service_id}|${dStr}`)
+                        }
+                    })
+
+                    const projectedAppts = buildProjectedSubscriptionAppointments({
+                        subscriptions: subsList,
+                        futureMonthStarts,
+                        existingSessionKeys,
+                        existingApptKeys,
+                        rangeStartStr: startDayStr,
+                        rangeEndStr: endDayStr
+                    })
+
+                    filteredAppts = [...filteredAppts, ...projectedAppts].sort(
+                        (a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime()
+                    )
+                }
 
                 if (isUserVet && !isUserAdmin) {
                     filteredAppts = filteredAppts.filter(a => {
@@ -846,7 +918,7 @@ function AgendaContent() {
         return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
     }
 
-    const renderAppointmentCard = (appt: Appointment) => {
+    const renderAppointmentCard = (appt: Appointment, showTime: boolean = false) => {
         return (
             <AppointmentCard
                 key={appt.id}
@@ -860,6 +932,10 @@ function AgendaContent() {
                 onDelete={(id) => handleDelete(appt)}
                 onWhatsAppAction={(a) => handleOpenWhatsAppModal(a)}
                 onEdit={(a) => {
+                    if (a.is_projected_subscription) {
+                        handleOpenDetail(a)
+                        return
+                    }
                     setSelectedAppointment(a);
                     setSelectedServiceId(a.service_id || (a as any).services?.id || '');
                     setIsEditing(true);
@@ -876,7 +952,7 @@ function AgendaContent() {
                     }
                 }}
                 isVet={isVet && !isAdmin}
-                showTime={false}
+                showTime={showTime}
             />
         )
     }
@@ -973,22 +1049,18 @@ function AgendaContent() {
                     const timeStr = `${h.toString().padStart(2, '0')}:00`
                     const slotAppts = appointments.filter(a => {
                         const isMultiday = !!(a.check_in_date && a.check_out_date)
-                        const apptDateStr = new Date(a.scheduled_at).toLocaleDateString('en-CA')
+                        const apptDateStr = new Date(a.scheduled_at).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })
                         const matchesDay = isMultiday
                             ? (selectedDate >= a.check_in_date! && selectedDate <= a.check_out_date!)
                             : apptDateStr === selectedDate
 
-                        // For multiday, we show them at a "check-in" hour (e.g., 14h) or spread them?
-                        // User mentioned indicating them across all relevant days.
-                        // If it's the start day, show at scheduled_at hour.
-                        // If it's a middle day, maybe show at a default hour or at the top.
-                        // Let's stick to showing them if they match the day.
-                        // For day view, if it matches the day, we need to decide WHICH hour to show it in.
-                        // If it's just a regular service, it has an hour.
-                        // If it's hospedagem, it spans days.
-
-                        const d = new Date(a.scheduled_at)
-                        const localH = d.getHours()
+                        const localH = Number(
+                            new Date(a.scheduled_at).toLocaleTimeString('en-US', {
+                                hour: '2-digit',
+                                hour12: false,
+                                timeZone: 'America/Sao_Paulo'
+                            })
+                        ) % 24
 
                         // If it's the start day of a multiday or a single day appointment, 
                         // decide which hour it matches.
@@ -1040,7 +1112,7 @@ function AgendaContent() {
                                         </button>
                                     </div>
                                 ))}
-                                {slotAppts.map(renderAppointmentCard)}
+                                {slotAppts.map(a => renderAppointmentCard(a, false))}
                                 <button className={styles.addSlotBtn} onClick={() => handleNewAppointment(selectedDate, h)}>
                                     +
                                 </button>
@@ -1050,6 +1122,28 @@ function AgendaContent() {
                 })}
             </div>
         )
+    }
+
+    const filterAppointmentsForDay = (dateStr: string) => {
+        return appointments.filter(a => {
+            const isMultiday = !!(a.check_in_date && a.check_out_date)
+            const apptDateStr = new Date(a.scheduled_at).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })
+            const matchesDay = isMultiday
+                ? (dateStr >= a.check_in_date! && dateStr <= a.check_out_date!)
+                : apptDateStr === dateStr
+
+            const serviceCategory = (a.services as any)?.service_categories
+            const categoryName = Array.isArray(serviceCategory)
+                ? serviceCategory[0]?.name
+                : serviceCategory?.name
+
+            const matchesCategory = !categoryFilter || categoryName === categoryFilter
+            const matchesSearch = !searchTerm ||
+                a.pets?.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                a.pets?.customers?.name?.toLowerCase().includes(searchTerm.toLowerCase())
+
+            return matchesDay && matchesCategory && matchesSearch
+        })
     }
 
     const renderWeekView = () => {
@@ -1063,6 +1157,97 @@ function AgendaContent() {
         })
         const hours = Array.from({ length: 11 }, (_, i) => i + 8)
 
+        if (isMobile) {
+            return (
+                <div className={styles.mobileWeekContainer}>
+                    <div className={styles.mobileWeekStrip}>
+                        {weekDays.map(d => {
+                            const dateStr = formatLocalDate(d)
+                            const dayAppts = filterAppointmentsForDay(dateStr)
+                            const isSelected = dateStr === selectedDate
+                            const isToday = dateStr === todayStr
+                            return (
+                                <button
+                                    key={dateStr}
+                                    type="button"
+                                    className={`${styles.mobileWeekDayBtn} ${isSelected ? styles.mobileWeekDayBtnActive : ''} ${isToday ? styles.mobileWeekDayBtnToday : ''}`}
+                                    onClick={() => {
+                                        setSelectedDate(dateStr)
+                                        const el = document.getElementById(`mobile-week-day-${dateStr}`)
+                                        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                                    }}
+                                >
+                                    <span className={styles.mobileWeekDayName}>
+                                        {d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')}
+                                    </span>
+                                    <span className={styles.mobileWeekDayNum}>{d.getDate()}</span>
+                                    <span className={styles.mobileWeekDayBadge}>
+                                        {dayAppts.length > 0 ? dayAppts.length : '·'}
+                                    </span>
+                                </button>
+                            )
+                        })}
+                    </div>
+
+                    <div className={styles.mobileWeekList}>
+                        {weekDays.map(d => {
+                            const dateStr = formatLocalDate(d)
+                            const dayAppts = filterAppointmentsForDay(dateStr)
+                            const isToday = dateStr === todayStr
+                            const isSelected = dateStr === selectedDate
+                            const dayTitle = d.toLocaleDateString('pt-BR', {
+                                weekday: 'long',
+                                day: '2-digit',
+                                month: 'short'
+                            })
+
+                            return (
+                                <div
+                                    key={dateStr}
+                                    id={`mobile-week-day-${dateStr}`}
+                                    className={`${styles.mobileWeekDaySection} ${isSelected ? styles.mobileWeekDaySectionSelected : ''}`}
+                                >
+                                    <div className={styles.mobileWeekDayHeader}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                            <strong style={{ textTransform: 'capitalize' }}>{dayTitle}</strong>
+                                            {isToday && <span className={styles.todayTag}>Hoje</span>}
+                                            <span className={styles.countTag}>{dayAppts.length}</span>
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '0.4rem' }}>
+                                            <button
+                                                type="button"
+                                                className={styles.mobileMiniBtn}
+                                                onClick={() => handleNewAppointment(dateStr)}
+                                            >
+                                                + Agendar
+                                            </button>
+                                            <button
+                                                type="button"
+                                                className={styles.mobileMiniBtnSecondary}
+                                                onClick={() => { setSelectedDate(dateStr); setViewMode('day') }}
+                                            >
+                                                Por hora
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {dayAppts.length === 0 ? (
+                                        <div className={styles.mobileEmptyDay}>
+                                            Nenhum agendamento neste dia.
+                                        </div>
+                                    ) : (
+                                        <div className={styles.mobileDayCardsList}>
+                                            {dayAppts.map(appt => renderAppointmentCard(appt, true))}
+                                        </div>
+                                    )}
+                                </div>
+                            )
+                        })}
+                    </div>
+                </div>
+            )
+        }
+
         return (
             <div className={styles.calendarContainer}>
                 <div className={styles.mobileScrollHint}>
@@ -1072,10 +1257,10 @@ function AgendaContent() {
                     <div className={styles.weekGrid}>
                         <div className={styles.weekHeaderCell}>Hora</div>
                 {weekDays.map(d => {
-                    const dateStr = d.toISOString().split('T')[0]
+                    const dateStr = formatLocalDate(d)
                     const isToday = dateStr === todayStr
                     return (
-                        <div key={d.toISOString()} className={`${styles.weekHeaderCell} ${isToday ? styles.today : ''}`} style={{ fontWeight: dateStr === selectedDate ? 'bold' : 'normal', color: dateStr === selectedDate ? 'var(--primary)' : 'var(--text-primary)' }}>
+                        <div key={dateStr} className={`${styles.weekHeaderCell} ${isToday ? styles.today : ''}`} style={{ fontWeight: dateStr === selectedDate ? 'bold' : 'normal', color: dateStr === selectedDate ? 'var(--primary)' : 'var(--text-primary)' }}>
                             <div>{d.toLocaleDateString('pt-BR', { weekday: 'short' })}</div>
                             <div>{d.getDate()}</div>
                         </div>
@@ -1086,16 +1271,21 @@ function AgendaContent() {
                     <div key={h} style={{ display: 'contents' }}>
                         <div className={styles.weekTimeCell}>{h}:00</div>
                         {weekDays.map(d => {
-                            const dateStr = d.toISOString().split('T')[0]
+                            const dateStr = formatLocalDate(d)
                             const slotAppts = appointments.filter(a => {
                                 const isMultiday = !!(a.check_in_date && a.check_out_date)
-                                const apptDateStr = new Date(a.scheduled_at).toLocaleDateString('en-CA')
+                                const apptDateStr = new Date(a.scheduled_at).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })
                                 const matchesDay = isMultiday
                                     ? (dateStr >= a.check_in_date! && dateStr <= a.check_out_date!)
                                     : apptDateStr === dateStr
 
-                                const ad = new Date(a.scheduled_at)
-                                const localH = ad.getHours()
+                                const localH = Number(
+                                    new Date(a.scheduled_at).toLocaleTimeString('en-US', {
+                                        hour: '2-digit',
+                                        hour12: false,
+                                        timeZone: 'America/Sao_Paulo'
+                                    })
+                                ) % 24
                                 let hourMatches = localH === h
 
                                 // Boundary check for week view
@@ -1141,12 +1331,17 @@ function AgendaContent() {
                                         const petName = appt.pets?.name || 'Pet'
                                         const isPkg = appt.is_package || appt.package_credit_id
                                         const isSubSession = (appt as any).is_subscription_session
+                                        const isProjected = Boolean(appt.is_projected_subscription)
                                         return (
                                             <div
                                                 key={appt.id}
-                                                className={styles.weekEventPill}
+                                                className={`${styles.weekEventPill} ${isProjected ? styles.projectedPill : ''}`}
                                                 style={{ backgroundColor: isPkg ? (isSubSession ? '#10b981' : '#8b5cf6') : categoryColor }}
-                                                title={`${isPkg ? (isSubSession ? '🔄 ' : '📦 ') : ''}${petName} - ${appt.services?.name}`}
+                                                title={`${isPkg ? (isSubSession ? '🔄 ' : '📦 ') : ''}${petName} - ${appt.services?.name}${isProjected ? ' (Previsto)' : ''}`}
+                                                onClick={(e) => {
+                                                    e.stopPropagation()
+                                                    handleOpenDetail(appt)
+                                                }}
                                             >
                                                 {isPkg ? (isSubSession ? '🔄 ' : '📦 ') : ''}{petName}
                                             </div>
@@ -1164,61 +1359,144 @@ function AgendaContent() {
     }
 
     const renderMonthView = () => {
-        // Simple month view implementation
-        const [y, m, d] = selectedDate.split('-').map(Number)
+        const [y, m] = selectedDate.split('-').map(Number)
         const year = y
         const month = m - 1
-        const firstDay = new Date(year, month, 1)
-        const daysInMonth = new Date(year, month + 1, 0).getDate()
+        const { cells } = getMonthGridRange(year, month)
 
-        const days = Array.from({ length: daysInMonth }, (_, i) => i + 1)
+        if (isMobile) {
+            const selectedDayAppts = filterAppointmentsForDay(selectedDate)
+            const [sy, sm, sd] = selectedDate.split('-').map(Number)
+            const selectedDateObj = new Date(sy, sm - 1, sd)
+            const selectedDayLabel = selectedDateObj.toLocaleDateString('pt-BR', {
+                weekday: 'short',
+                day: '2-digit',
+                month: 'short'
+            })
+
+            return (
+                <div className={styles.mobileMonthWrapper}>
+                    <div className={styles.monthGridMobile}>
+                        {['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map((label, idx) => (
+                            <div key={idx} className={styles.monthHeaderMobile}>{label}</div>
+                        ))}
+                        {cells.map(cell => {
+                            const dayAppts = filterAppointmentsForDay(cell.dateStr)
+                            const isToday = cell.dateStr === todayStr
+                            const isSelected = cell.dateStr === selectedDate
+                            const dotColors = dayAppts.slice(0, 3).map(appt => {
+                                const sc = (appt.services as any)?.service_categories
+                                const categoryColor = (Array.isArray(sc) ? sc[0]?.color : sc?.color) || '#3B82F6'
+                                const isPkg = appt.is_package || appt.package_credit_id
+                                const isSub = (appt as any).is_subscription_session
+                                return isPkg ? (isSub ? '#10b981' : '#8b5cf6') : categoryColor
+                            })
+
+                            return (
+                                <button
+                                    key={cell.dateStr}
+                                    type="button"
+                                    className={`${styles.monthCellMobile} ${cell.isOutsideMonth ? styles.monthCellOutside : ''} ${isToday ? styles.today : ''} ${isSelected ? styles.monthCellSelected : ''}`}
+                                    onClick={() => setSelectedDate(cell.dateStr)}
+                                >
+                                    <div className={styles.monthDateMobileRow}>
+                                        <span className={styles.monthDateMobile}>{cell.day}</span>
+                                        {cell.isOutsideMonth && (cell.day === 1 || cell.dateStr === cells[0].dateStr) && (
+                                            <span className={styles.monthOutsideTag}>{cell.monthShort}</span>
+                                        )}
+                                    </div>
+                                    <div className={styles.monthDotsRow}>
+                                        {dotColors.map((col, idx) => (
+                                            <span key={idx} className={styles.monthDotMini} style={{ backgroundColor: col }} />
+                                        ))}
+                                        {dayAppts.length > 3 && (
+                                            <span className={styles.monthDotMore}>+{dayAppts.length - 3}</span>
+                                        )}
+                                    </div>
+                                </button>
+                            )
+                        })}
+                    </div>
+
+                    <div className={styles.mobileDayPanel}>
+                        <div className={styles.mobileDayPanelHeader}>
+                            <div>
+                                <strong style={{ textTransform: 'capitalize', fontSize: '1rem' }}>{selectedDayLabel}</strong>
+                                <span style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                                    {selectedDayAppts.length} agendamento(s)
+                                </span>
+                            </div>
+                            <div style={{ display: 'flex', gap: '0.4rem' }}>
+                                <button
+                                    type="button"
+                                    className={styles.mobileMiniBtn}
+                                    onClick={() => handleNewAppointment(selectedDate)}
+                                >
+                                    + Agendar
+                                </button>
+                                <button
+                                    type="button"
+                                    className={styles.mobileMiniBtnSecondary}
+                                    onClick={() => setViewMode('day')}
+                                >
+                                    Ver por hora
+                                </button>
+                            </div>
+                        </div>
+
+                        {selectedDayAppts.length === 0 ? (
+                            <div className={styles.mobileEmptyDay}>
+                                Nenhum agendamento para este dia.
+                            </div>
+                        ) : (
+                            <div className={styles.mobileDayCardsList}>
+                                {selectedDayAppts.map(appt => renderAppointmentCard(appt, true))}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )
+        }
 
         return (
             <div className={styles.calendarContainer}>
-                <div className={styles.mobileScrollHint}>
-                    <span>👈 Deslize para os lados para ver todos os dias 👉</span>
-                </div>
                 <div className={styles.calendarScrollWrapper}>
                     <div className={styles.monthGrid}>
-                        {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map(d => <div key={d} className={styles.monthHeader}>{d}</div>)}
-                        {Array.from({ length: firstDay.getDay() }).map((_, i) => <div key={`empty-${i}`} />)}
-                        {days.map(day => {
-                            const dateStr = `${year}-${(month + 1).toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}`
-                            const dayAppts = appointments.filter(a => {
-                                const isMultiday = !!(a.check_in_date && a.check_out_date)
-                                const apptDateStr = new Date(a.scheduled_at).toLocaleDateString('en-CA')
-                                const matchesDay = isMultiday
-                                    ? (dateStr >= a.check_in_date! && dateStr <= a.check_out_date!)
-                                    : apptDateStr === dateStr
-
-                                const serviceCategory = (a.services as any)?.service_categories
-                                const categoryName = Array.isArray(serviceCategory)
-                                    ? serviceCategory[0]?.name
-                                    : serviceCategory?.name
-
-                                const matchesCategory = !categoryFilter || categoryName === categoryFilter
-                                const matchesSearch = !searchTerm ||
-                                    a.pets?.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                                    a.pets?.customers?.name?.toLowerCase().includes(searchTerm.toLowerCase())
-
-                                return matchesDay && matchesCategory && matchesSearch
-                            })
-                            const isToday = dateStr === todayStr
+                        {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map(dayLabel => (
+                            <div key={dayLabel} className={styles.monthHeader}>{dayLabel}</div>
+                        ))}
+                        {cells.map(cell => {
+                            const dayAppts = filterAppointmentsForDay(cell.dateStr)
+                            const isToday = cell.dateStr === todayStr
                             return (
-                                <div key={day} className={`${styles.monthCell} ${isToday ? styles.today : ''}`} onClick={() => { setSelectedDate(dateStr); setViewMode('day') }}>
-                                    <div className={styles.monthDate}>{day}</div>
-                                    {dayAppts.map((appt, idx) => {
+                                <div
+                                    key={cell.dateStr}
+                                    className={`${styles.monthCell} ${cell.isOutsideMonth ? styles.monthCellOutside : ''} ${isToday ? styles.today : ''}`}
+                                    onClick={() => { setSelectedDate(cell.dateStr); setViewMode('day') }}
+                                >
+                                    <div className={styles.monthDateHeader}>
+                                        <span className={styles.monthDate}>{cell.day}</span>
+                                        {cell.isOutsideMonth && (
+                                            <span className={styles.monthOutsideLabel}>{cell.monthShort}</span>
+                                        )}
+                                    </div>
+                                    {dayAppts.map(appt => {
                                         const serviceCategory = (appt.services as any)?.service_categories
                                         const categoryColor = serviceCategory?.color || (Array.isArray(serviceCategory) ? serviceCategory[0]?.color : '#3B82F6')
                                         const petName = appt.pets?.name || 'Pet'
                                         const isPkg = appt.is_package || appt.package_credit_id
                                         const isSubSession = (appt as any).is_subscription_session
+                                        const isProjected = Boolean(appt.is_projected_subscription)
                                         return (
                                             <div
                                                 key={appt.id}
-                                                className={styles.monthEventDot}
+                                                className={`${styles.monthEventDot} ${isProjected ? styles.projectedEventDot : ''}`}
                                                 style={{ borderLeftColor: isPkg ? (isSubSession ? '#10b981' : '#8b5cf6') : categoryColor }}
-                                                title={`${isPkg ? (isSubSession ? '🔄 ' : '📦 ') : ''}${petName} - ${appt.services?.name}`}
+                                                title={`${isPkg ? (isSubSession ? '🔄 ' : '📦 ') : ''}${petName} - ${appt.services?.name}${isProjected ? ' (Mensalidade prevista)' : ''}`}
+                                                onClick={(e) => {
+                                                    e.stopPropagation()
+                                                    handleOpenDetail(appt)
+                                                }}
                                             >
                                                 {isPkg && <span style={{ marginRight: '2px', fontSize: '0.7em' }}>{isSubSession ? '🔄' : '📦'}</span>}{petName}
                                             </div>
@@ -1292,12 +1570,12 @@ function AgendaContent() {
                     </div>
 
                     <div className={styles.dateNav}>
-                        <button className={styles.navBtn} onClick={() => {
-                            const [y, m, day] = selectedDate.split('-').map(Number)
-                            const d = new Date(y, m - 1, day - 1)
-                            const newStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-                            setSelectedDate(newStr)
-                        }}>◀</button>
+                        <button
+                            type="button"
+                            className={styles.navBtn}
+                            onClick={() => setSelectedDate(stepDateByViewMode(selectedDate, viewMode, -1))}
+                            title={viewMode === 'month' ? 'Mês anterior' : viewMode === 'week' ? 'Semana anterior' : 'Dia anterior'}
+                        >◀</button>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                             <DateInput
                                 value={selectedDate}
@@ -1305,16 +1583,24 @@ function AgendaContent() {
                                 className={styles.dateInput}
                                 style={{ color: selectedDate === todayStr ? 'var(--primary)' : 'inherit' }}
                             />
-                            {selectedDate === todayStr && (
-                                <span style={{ fontSize: '0.75rem', background: 'var(--primary)', color: 'white', padding: '0.2rem 0.5rem', borderRadius: '12px', fontWeight: 'bold' }}>Hoje</span>
+                            {selectedDate === todayStr ? (
+                                <span className={styles.todayTag}>Hoje</span>
+                            ) : (
+                                <button
+                                    type="button"
+                                    className={styles.goTodayBtn}
+                                    onClick={() => setSelectedDate(todayStr)}
+                                >
+                                    Hoje
+                                </button>
                             )}
                         </div>
-                        <button className={styles.navBtn} onClick={() => {
-                            const [y, m, day] = selectedDate.split('-').map(Number)
-                            const d = new Date(y, m - 1, day + 1)
-                            const newStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-                            setSelectedDate(newStr)
-                        }}>▶</button>
+                        <button
+                            type="button"
+                            className={styles.navBtn}
+                            onClick={() => setSelectedDate(stepDateByViewMode(selectedDate, viewMode, 1))}
+                            title={viewMode === 'month' ? 'Próximo mês' : viewMode === 'week' ? 'Próxima semana' : 'Próximo dia'}
+                        >▶</button>
                     </div>
                 </div>
 
@@ -1499,7 +1785,13 @@ function AgendaContent() {
                     <div className={styles.modalOverlay} onClick={() => setShowDetailModal(false)}>
                         <div className={styles.modal} onClick={e => e.stopPropagation()}>
                             <div className={styles.modalHeader}>
-                                <h2 className={styles.modalTitle}>{isEditing ? 'Editar Agendamento' : 'Detalhes do Agendamento'}</h2>
+                                <h2 className={styles.modalTitle}>
+                                    {selectedAppointment.is_projected_subscription
+                                        ? 'Previsão de Mensalidade'
+                                        : isEditing
+                                            ? 'Editar Agendamento'
+                                            : 'Detalhes do Agendamento'}
+                                </h2>
                                 {!isEditing && (
                                     <div className={styles.modalTools}>
                                         <button 
@@ -1521,18 +1813,22 @@ function AgendaContent() {
                                         >
                                             💬 WhatsApp
                                         </button>
-                                        <button className={styles.editBtnSmall} onClick={() => {
-                                            if (selectedAppointment) {
-                                                setSelectedServiceId(selectedAppointment.service_id || (selectedAppointment as any).services?.id || '');
-                                            }
-                                            setIsEditing(true);
-                                        }}>✏️ Editar</button>
-                                        <button className={styles.deleteBtnSmall} onClick={() => handleDelete()}>🗑️ Cancelar</button>
+                                        {!selectedAppointment.is_projected_subscription && (
+                                            <>
+                                                <button className={styles.editBtnSmall} onClick={() => {
+                                                    if (selectedAppointment) {
+                                                        setSelectedServiceId(selectedAppointment.service_id || (selectedAppointment as any).services?.id || '');
+                                                    }
+                                                    setIsEditing(true);
+                                                }}>✏️ Editar</button>
+                                                <button className={styles.deleteBtnSmall} onClick={() => handleDelete()}>🗑️ Cancelar</button>
+                                            </>
+                                        )}
                                     </div>
                                 )}
                             </div>
 
-                            {isEditing ? (
+                            {isEditing && !selectedAppointment.is_projected_subscription ? (
                                 <form action={updateAction} style={{ display: 'grid', gap: '1rem' }}>
                                     <input type="hidden" name="id" value={selectedAppointment.id} />
                                     
@@ -1544,7 +1840,7 @@ function AgendaContent() {
 
                                             if (isHospedagem) {
                                                 return (
-                                                    <div className={styles.row} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', width: '100%' }}>
+                                                    <div className={styles.dateTimeRow}>
                                                         <div className={styles.formGroup}>
                                                             <label className={styles.label}>Check-in *</label>
                                                             <DateInput
@@ -1568,12 +1864,12 @@ function AgendaContent() {
                                             }
 
                                             return (
-                                                <div className={styles.row} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', width: '100%' }}>
+                                                <div className={styles.dateTimeRow}>
                                                     <div className={styles.formGroup}>
                                                         <label className={styles.label}>📅 Data</label>
                                                         <DateInput
                                                             name="date"
-                                                            defaultValue={new Date(selectedAppointment.scheduled_at).toISOString().split('T')[0]}
+                                                            defaultValue={new Date(selectedAppointment.scheduled_at).toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' })}
                                                             className={styles.input}
                                                             required
                                                         />
@@ -1585,7 +1881,7 @@ function AgendaContent() {
                                                             type="time" 
                                                             className={styles.input} 
                                                             required 
-                                                            defaultValue={new Date(selectedAppointment.scheduled_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} 
+                                                            defaultValue={new Date(selectedAppointment.scheduled_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' })} 
                                                         />
                                                     </div>
                                                 </div>
@@ -1695,72 +1991,100 @@ function AgendaContent() {
                                         </div>
                                     )}
 
-                                    {/* Checklist Section */}
-                                    <div className={styles.checklistSection}>
-                                        <h3>Checklist de Atendimento</h3>
-                                        {currentChecklist.map((item, idx) => (
-                                            <div key={idx} className={styles.checklistItem}>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={item.completed}
-                                                    onChange={async (e) => {
-                                                        const newList = [...currentChecklist]
-                                                        newList[idx].completed = e.target.checked
-                                                        newList[idx].completed_at = e.target.checked ? new Date().toISOString() : null
-                                                        setCurrentChecklist(newList)
-                                                        await updateChecklist(selectedAppointment.id, newList)
-                                                        fetchData()
-                                                    }}
-                                                />
-                                                <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                                    <span style={{ textDecoration: item.completed ? 'line-through' : 'none', color: item.completed ? '#94a3b8' : 'inherit' }}>
-                                                        {item.text}
-                                                    </span>
-                                                    {item.completed && item.completed_at && (
-                                                        <span style={{ fontSize: '0.75rem', color: '#10b981' }}>
-                                                            Concluído às {new Date(item.completed_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-
-                                    {/* Preferences Section */}
-                                    {(selectedAppointment.services as any)?.service_categories?.name !== 'Clínica Veterinária' && (
-                                        <div className={styles.preferencesParams}>
-                                            <h3>Preferências do Pet</h3>
-                                            <div className={styles.prefToggle}>
-                                                <label>
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={selectedAppointment.pets?.perfume_allowed}
-                                                        onChange={async () => {
-                                                            const val = !selectedAppointment.pets?.perfume_allowed
-                                                            await updatePetPreferences(selectedAppointment.pets!.id, { perfume_allowed: val })
-                                                            fetchData()
-                                                        }}
-                                                    /> Perfume
-                                                </label>
-                                            </div>
-                                            <div className={styles.prefToggle}>
-                                                <label>
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={selectedAppointment.pets?.accessories_allowed}
-                                                        onChange={async () => {
-                                                            const val = !selectedAppointment.pets?.accessories_allowed
-                                                            await updatePetPreferences(selectedAppointment.pets!.id, { accessories_allowed: val })
-                                                            fetchData()
-                                                        }}
-                                                    /> Acessórios/Laços
-                                                </label>
-                                            </div>
+                                    {selectedAppointment.is_projected_subscription ? (
+                                        <div style={{
+                                            padding: '0.9rem 1rem',
+                                            borderRadius: '10px',
+                                            border: '1px dashed rgba(16, 185, 129, 0.45)',
+                                            background: 'rgba(16, 185, 129, 0.08)',
+                                            color: '#10b981',
+                                            fontSize: '0.88rem',
+                                            lineHeight: 1.5
+                                        }}>
+                                            🔄 <strong>Sessão prevista da mensalidade ativa</strong> ({selectedAppointment.session_number} de {selectedAppointment.total_sessions}).
+                                            Este horário aparece automaticamente como previsão e será efetivado na agenda definitiva na virada do mês. Para alterar dias, horários ou pausar, acesse a aba <strong>Mensalidades</strong>.
                                         </div>
+                                    ) : (
+                                        <>
+                                            {/* Checklist Section */}
+                                            <div className={styles.checklistSection}>
+                                                <h3>Checklist de Atendimento</h3>
+                                                {currentChecklist.map((item, idx) => (
+                                                    <div key={idx} className={styles.checklistItem}>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={item.completed}
+                                                            onChange={async (e) => {
+                                                                const newList = [...currentChecklist]
+                                                                newList[idx].completed = e.target.checked
+                                                                newList[idx].completed_at = e.target.checked ? new Date().toISOString() : null
+                                                                setCurrentChecklist(newList)
+                                                                await updateChecklist(selectedAppointment.id, newList)
+                                                                fetchData()
+                                                            }}
+                                                        />
+                                                        <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                                            <span style={{ textDecoration: item.completed ? 'line-through' : 'none', color: item.completed ? '#94a3b8' : 'inherit' }}>
+                                                                {item.text}
+                                                            </span>
+                                                            {item.completed && item.completed_at && (
+                                                                <span style={{ fontSize: '0.75rem', color: '#10b981' }}>
+                                                                    Concluído às {new Date(item.completed_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+
+                                            {/* Preferences Section */}
+                                            {(selectedAppointment.services as any)?.service_categories?.name !== 'Clínica Veterinária' && (
+                                                <div className={styles.preferencesParams}>
+                                                    <h3>Preferências do Pet</h3>
+                                                    <div className={styles.prefToggle}>
+                                                        <label>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={selectedAppointment.pets?.perfume_allowed}
+                                                                onChange={async () => {
+                                                                    const val = !selectedAppointment.pets?.perfume_allowed
+                                                                    await updatePetPreferences(selectedAppointment.pets!.id, { perfume_allowed: val })
+                                                                    fetchData()
+                                                                }}
+                                                            /> Perfume
+                                                        </label>
+                                                    </div>
+                                                    <div className={styles.prefToggle}>
+                                                        <label>
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={selectedAppointment.pets?.accessories_allowed}
+                                                                onChange={async () => {
+                                                                    const val = !selectedAppointment.pets?.accessories_allowed
+                                                                    await updatePetPreferences(selectedAppointment.pets!.id, { accessories_allowed: val })
+                                                                    fetchData()
+                                                                }}
+                                                            /> Acessórios/Laços
+                                                        </label>
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </>
                                     )}
 
                                     <div className={styles.detailActions}>
-                                        {selectedAppointment.status === 'pending' && (
+                                        {selectedAppointment.is_projected_subscription ? (
+                                            <button
+                                                type="button"
+                                                className={styles.confirmBtn}
+                                                onClick={() => {
+                                                    setShowDetailModal(false)
+                                                    router.push('/owner/mensalidades')
+                                                }}
+                                            >
+                                                🔄 Gerenciar Mensalidade
+                                            </button>
+                                        ) : selectedAppointment.status === 'pending' && (
                                             <button className={styles.confirmBtn} onClick={async () => {
                                                 setSelectedAppointment({ ...selectedAppointment, status: 'confirmed' })
                                                 await updateAppointmentStatus(selectedAppointment.id, 'confirmed')

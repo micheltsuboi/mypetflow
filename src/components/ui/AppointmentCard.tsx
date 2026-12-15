@@ -40,19 +40,27 @@ export default function AppointmentCard({
     isVet,
     showTime = true
 }: AppointmentCardProps) {
-    const serviceCategory = appt.services?.service_categories
+    const serviceCategoryRaw = appt.services?.service_categories
+    const serviceCategory = Array.isArray(serviceCategoryRaw) ? serviceCategoryRaw[0] : serviceCategoryRaw
     const categoryColor = serviceCategory?.color || '#3B82F6'
-    
+    const isProjected = Boolean(appt.is_projected_subscription)
+
     // Check for NF presence
     const nfData = nfMap[appt.id]
-    
+
+    const formattedTimeStr = appt.scheduled_at
+        ? (isProjected
+            ? new Date(appt.scheduled_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' })
+            : new Date(new Date(appt.scheduled_at).getTime() + ((appt.is_subscription || appt.is_subscription_session) ? 3 * 60 * 60 * 1000 : 0)).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }))
+        : ''
+
     return (
         <div
-            className={styles.appointmentCard}
+            className={`${styles.appointmentCard} ${isProjected ? styles.projectedCard : ''}`}
             style={{
-                borderLeft: `4px solid ${categoryColor}`,
+                borderLeft: `4px solid ${isProjected ? '#10b981' : categoryColor}`,
                 background: 'var(--bg-secondary)',
-                opacity: 1,
+                opacity: isProjected ? 0.94 : 1,
                 cursor: 'default',
                 position: 'relative'
             }}>
@@ -100,10 +108,22 @@ export default function AppointmentCard({
                             )}
                         </div>
                         <div style={{ marginBottom: '0.5rem' }}>
-                            <span className={styles.statusBadge} style={{ fontSize: '0.7rem', padding: '2px 8px', fontWeight: 600, background: 'rgba(255,255,255,0.05)', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.1)' }}>
-                                {appt.actual_check_in && !appt.actual_check_out ? '🟢 Em Atendimento' :
-                                    appt.actual_check_out ? '🏁 Finalizado' :
-                                        '⏳ Aguardando'}
+                            <span className={styles.statusBadge} style={{
+                                fontSize: '0.7rem',
+                                padding: '2px 8px',
+                                fontWeight: 600,
+                                background: isProjected ? 'rgba(16, 185, 129, 0.14)' : 'rgba(255,255,255,0.05)',
+                                color: isProjected ? '#10b981' : undefined,
+                                borderRadius: '12px',
+                                border: isProjected ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(255,255,255,0.1)'
+                            }}>
+                                {isProjected
+                                    ? '📅 Previsto (Mensalidade)'
+                                    : appt.actual_check_in && !appt.actual_check_out
+                                        ? '🟢 Em Atendimento'
+                                        : appt.actual_check_out
+                                            ? '🏁 Finalizado'
+                                            : '⏳ Aguardando'}
                             </span>
                         </div>
                         <div className={styles.tutorName} style={{ cursor: 'pointer', fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.6rem' }} onClick={(e) => {
@@ -112,14 +132,14 @@ export default function AppointmentCard({
                         }}>👤 {appt.pets?.customers?.name || 'Cliente'}</div>
 
                         {/* Info Row: Time and Service */}
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.8rem', flexWrap: 'wrap', gap: '1rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.8rem', flexWrap: 'wrap', gap: '0.5rem' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                <span style={{ fontSize: '1.1rem', filter: 'grayscale(0.5)' }}>{appt.services?.service_categories?.icon || '🐕‍🦺'}</span>
+                                <span style={{ fontSize: '1.1rem', filter: 'grayscale(0.5)' }}>{serviceCategory?.icon || '🐕‍🦺'}</span>
                                 <span style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>{appt.services?.name || 'Serviço'}</span>
                             </div>
-                            {showTime && (
+                            {showTime && formattedTimeStr && (
                                 <span style={{ fontSize: '0.8rem', color: '#3b82f6', fontWeight: 700, background: 'rgba(59, 130, 246, 0.1)', padding: '2px 6px', borderRadius: '4px' }}>
-                                    🕐 {new Date(new Date(appt.scheduled_at).getTime() + ((appt.is_subscription || appt.is_subscription_session) ? 3 * 60 * 60 * 1000 : 0)).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                                    🕐 {formattedTimeStr}
                                 </span>
                             )}
                         </div>
@@ -143,29 +163,31 @@ export default function AppointmentCard({
                             </div>
                         )}
 
-                        <PaymentControls
-                            appointmentId={appt.id}
-                            calculatedPrice={appt.subscription_price || appt.calculated_price || appt.services?.base_price || null}
-                            finalPrice={appt.final_price}
-                            discountPercent={appt.discount_percent}
-                            discountType={appt.discount_type}
-                            discountFixed={appt.discount}
-                            paymentStatus={appt.payment_status}
-                            paymentMethod={appt.payment_method}
-                            isPackage={appt.is_subscription || appt.is_subscription_session || appt.is_package || !!appt.package_credit_id}
-                            isSubscription={appt.is_subscription || appt.is_subscription_session}
-                            totalPaid={paidMap[appt.id] || 0}
-                            onUpdate={(newStatus) => {
-                                // Se acabou de pagar COMPLETAMENTE e tem feature de NF, sugerir emitir nota
-                                if (newStatus === 'paid' && onNFAction) {
-                                    onNFAction(appt)
-                                }
-                            }}
-                            compact
-                        />
+                        {!isProjected && (
+                            <PaymentControls
+                                appointmentId={appt.id}
+                                calculatedPrice={appt.subscription_price || appt.calculated_price || appt.services?.base_price || null}
+                                finalPrice={appt.final_price}
+                                discountPercent={appt.discount_percent}
+                                discountType={appt.discount_type}
+                                discountFixed={appt.discount}
+                                paymentStatus={appt.payment_status}
+                                paymentMethod={appt.payment_method}
+                                isPackage={appt.is_subscription || appt.is_subscription_session || appt.is_package || !!appt.package_credit_id}
+                                isSubscription={appt.is_subscription || appt.is_subscription_session}
+                                totalPaid={paidMap[appt.id] || 0}
+                                onUpdate={(newStatus) => {
+                                    // Se acabou de pagar COMPLETAMENTE e tem feature de NF, sugerir emitir nota
+                                    if (newStatus === 'paid' && onNFAction) {
+                                        onNFAction(appt)
+                                    }
+                                }}
+                                compact
+                            />
+                        )}
 
                         {/* NF Controls */}
-                        {appt.payment_status === 'paid' && (
+                        {!isProjected && appt.payment_status === 'paid' && (
                             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.75rem' }}>
                                 {planFeatures.includes('nota_fiscal') && !nfData ? (
                                     <button
@@ -236,7 +258,7 @@ export default function AppointmentCard({
                 </div>
 
                 {viewMode === 'active' && (
-                    <div style={{ display: 'flex', gap: '0.4rem', flexShrink: 0, marginLeft: '0.5rem' }}>
+                    <div className={styles.cardActionIcons}>
                         {onWhatsAppAction && (
                             <button
                                 onClick={(e) => {
@@ -260,55 +282,78 @@ export default function AppointmentCard({
                                 💬
                             </button>
                         )}
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation()
-                                onEdit(appt)
-                            }}
-                            title="Editar Agendamento"
-                            style={{
-                                background: 'var(--bg-tertiary)',
-                                border: '1px solid var(--card-border)',
-                                borderRadius: '50%',
-                                width: '32px',
-                                height: '32px',
-                                cursor: 'pointer',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                fontSize: '1rem',
-                                color: 'var(--text-secondary)'
-                            }}
-                        >
-                            ✏️
-                        </button>
-                        <button
-                            onClick={(e) => {
-                                e.stopPropagation()
-                                onDelete(appt.id)
-                            }}
-                            title="Excluir Agendamento"
-                            style={{
-                                background: 'rgba(239, 68, 68, 0.1)',
-                                border: 'none',
-                                borderRadius: '50%',
-                                width: '32px',
-                                height: '32px',
-                                cursor: 'pointer',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                fontSize: '1rem'
-                            }}
-                        >
-                            🗑️
-                        </button>
+                        {!isProjected && (
+                            <>
+                                <button
+                                    onClick={(e) => {
+                                        e.stopPropagation()
+                                        onEdit(appt)
+                                    }}
+                                    title="Editar Agendamento"
+                                    style={{
+                                        background: 'var(--bg-tertiary)',
+                                        border: '1px solid var(--card-border)',
+                                        borderRadius: '50%',
+                                        width: '32px',
+                                        height: '32px',
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        fontSize: '1rem',
+                                        color: 'var(--text-secondary)'
+                                    }}
+                                >
+                                    ✏️
+                                </button>
+                                <button
+                                    onClick={(e) => {
+                                        e.stopPropagation()
+                                        onDelete(appt.id)
+                                    }}
+                                    title="Excluir Agendamento"
+                                    style={{
+                                        background: 'rgba(239, 68, 68, 0.1)',
+                                        border: 'none',
+                                        borderRadius: '50%',
+                                        width: '32px',
+                                        height: '32px',
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        fontSize: '1rem'
+                                    }}
+                                >
+                                    🗑️
+                                </button>
+                            </>
+                        )}
                     </div>
                 )}
             </div>
 
-            <div style={{ marginTop: '1rem', display: 'flex', gap: '0.75rem' }}>
-                {viewMode === 'active' ? (
+            <div className={styles.cardFooterActions}>
+                {isProjected ? (
+                    <button
+                        onClick={(e) => {
+                            e.stopPropagation()
+                            onViewReport?.(appt)
+                        }}
+                        style={{
+                            flex: 1,
+                            padding: '0.6rem',
+                            borderRadius: '8px',
+                            border: '1px dashed rgba(16, 185, 129, 0.5)',
+                            background: 'rgba(16, 185, 129, 0.1)',
+                            color: '#10b981',
+                            cursor: 'pointer',
+                            fontWeight: 700,
+                            fontSize: '0.85rem'
+                        }}>
+                        🔄 Ver detalhes / Mensalidade
+                    </button>
+                ) : viewMode === 'active' ? (
                     <>
                         {!appt.actual_check_in && !isVet && (
                             <button
@@ -316,19 +361,19 @@ export default function AppointmentCard({
                                     e.stopPropagation()
                                     onCheckIn(appt.id)
                                 }}
-                                style={{ flex: 1, padding: '0.6rem', borderRadius: '8px', border: 'none', background: '#10B981', color: 'white', cursor: 'pointer', fontWeight: 700, fontSize: '0.9rem', boxShadow: '0 2px 4px rgba(16,185,129,0.2)' }}>
+                                style={{ flex: 1, minWidth: '110px', padding: '0.6rem', borderRadius: '8px', border: 'none', background: '#10B981', color: 'white', cursor: 'pointer', fontWeight: 700, fontSize: '0.9rem', boxShadow: '0 2px 4px rgba(16,185,129,0.2)' }}>
                                 🟢 Iniciar
                             </button>
                         )}
                         
                         {/* Veterinary Consultation Button */}
-                        {(isVet || appt.services?.service_categories?.name === 'Clínica Veterinária') && (
+                        {(isVet || serviceCategory?.name === 'Clínica Veterinária') && (
                             <button
                                 onClick={(e) => {
                                     e.stopPropagation()
                                     onStartConsultation?.(appt)
                                 }}
-                                style={{ flex: 1, padding: '0.6rem', borderRadius: '8px', border: 'none', background: 'var(--primary)', color: 'white', cursor: 'pointer', fontWeight: 700, fontSize: '0.9rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', boxShadow: '0 2px 4px rgba(59,130,246,0.2)' }}>
+                                style={{ flex: 1, minWidth: '110px', padding: '0.6rem', borderRadius: '8px', border: 'none', background: 'var(--primary)', color: 'white', cursor: 'pointer', fontWeight: 700, fontSize: '0.9rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', boxShadow: '0 2px 4px rgba(59,130,246,0.2)' }}>
                                 🩺 Consulta
                             </button>
                         )}
@@ -339,7 +384,7 @@ export default function AppointmentCard({
                                     e.stopPropagation()
                                     onCheckOut(appt.id)
                                 }}
-                                style={{ flex: 1, padding: '0.6rem', borderRadius: '8px', border: 'none', background: '#F59E0B', color: 'white', cursor: 'pointer', fontWeight: 700, fontSize: '0.9rem', boxShadow: '0 2px 4px rgba(245,158,11,0.2)' }}>
+                                style={{ flex: 1, minWidth: '110px', padding: '0.6rem', borderRadius: '8px', border: 'none', background: '#F59E0B', color: 'white', cursor: 'pointer', fontWeight: 700, fontSize: '0.9rem', boxShadow: '0 2px 4px rgba(245,158,11,0.2)' }}>
                                 📤 Saída
                             </button>
                         )}
