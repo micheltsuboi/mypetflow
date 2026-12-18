@@ -90,7 +90,7 @@ interface Appointment {
     pet_id: string
     service_id: string
     scheduled_at: string
-    status: 'pending' | 'confirmed' | 'in_progress' | 'done' | 'cancelled'
+    status: 'pending' | 'confirmed' | 'in_progress' | 'done' | 'canceled' | 'cancelled'
     checklist: any
     notes: string | null
     actual_check_in: string | null
@@ -389,7 +389,7 @@ function AgendaContent() {
                         customer_package_id,
                         customer_packages ( is_subscription )
                     )
-                `).eq('org_id', profile.org_id).or(`and(scheduled_at.gte.${startDateStr},scheduled_at.lte.${endDateStr}),and(check_in_date.lte.${endDayStr},check_out_date.gte.${startDayStr})`).neq('status', 'cancelled')
+                `).eq('org_id', profile.org_id).or(`and(scheduled_at.gte.${startDateStr},scheduled_at.lte.${endDateStr}),and(check_in_date.lte.${endDayStr},check_out_date.gte.${startDayStr})`).not('status', 'in', '("canceled","cancelled")')
 
             const futureSubsPromise = futureMonthStarts.length > 0
                 ? supabase.from('customer_packages').select(`
@@ -872,7 +872,9 @@ function AgendaContent() {
             case 'confirmed': return '✅ Confirmado'
             case 'in_progress': return '🔥 Em Andamento'
             case 'done': return '🏁 Finalizado'
-            case 'cancelled': return '❌ Cancelado'
+            case 'canceled':
+            case 'cancelled':
+                return '❌ Cancelado'
             default: return status
         }
     }

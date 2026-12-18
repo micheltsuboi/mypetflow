@@ -102,7 +102,7 @@ export default function StaffDashboard() {
                         `)
                         .eq('org_id', profile.org_id)
                         .or(`and(scheduled_at.gte.${todayStart},scheduled_at.lte.${todayEnd}),and(check_in_date.lte.${todayStart.split('T')[0]},check_out_date.gte.${todayStart.split('T')[0]})`)
-                        .neq('status', 'cancelled')
+                        .not('status', 'in', '("canceled","cancelled")')
                         .order('scheduled_at', { ascending: true })
 
                     if (apptError) {

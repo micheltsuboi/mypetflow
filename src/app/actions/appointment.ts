@@ -842,6 +842,10 @@ export async function sendAppointmentRemindersTomorrow(orgId?: string, targetDat
                 id,
                 name,
                 service_categories ( name )
+            ),
+            package_sessions (
+                id,
+                customer_packages ( is_active, paused )
             )
         `)
         .in('status', ['pending', 'confirmed'])
@@ -896,6 +900,17 @@ export async function sendAppointmentRemindersTomorrow(orgId?: string, targetDat
         const orgSentSet = sentRemindersByOrg.get(appt.org_id)
         if (orgSentSet?.has(appt.id)) {
             console.log(`[sendAppointmentRemindersTomorrow] Lembrete já enviado para agendamento ${appt.id} (${dateStr}). Pulando envio duplicado.`)
+            skipped++
+            continue
+        }
+
+        // Blindagem: nunca enviar lembrete se o agendamento estiver vinculado a um pacote/mensalidade cancelado ou pausado
+        const linkedSessRaw = (appt as any).package_sessions
+        const linkedSess = Array.isArray(linkedSessRaw) ? linkedSessRaw[0] : linkedSessRaw
+        const linkedPkgRaw = linkedSess?.customer_packages
+        const linkedPkg = Array.isArray(linkedPkgRaw) ? linkedPkgRaw[0] : linkedPkgRaw
+        if (linkedPkg && (linkedPkg.is_active === false || linkedPkg.paused === true)) {
+            console.log(`[sendAppointmentRemindersTomorrow] Agendamento ${appt.id} vinculado a pacote/mensalidade inativo(a) ou pausado(a). Pulando envio.`)
             skipped++
             continue
         }

@@ -443,40 +443,83 @@ export async function cancelSubscription(id: string) {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return { message: 'Não autorizado.', success: false }
 
-    // Deactivate subscription
-    await supabase
+    const adminSupabase = createAdminClient()
+    const { data: profile } = await adminSupabase
+        .from('profiles')
+        .select('org_id, role')
+        .eq('id', user.id)
+        .single()
+
+    if (!profile) return { message: 'Perfil não encontrado.', success: false }
+
+    const { data: contract } = await adminSupabase
+        .from('customer_packages')
+        .select('id, org_id')
+        .eq('id', id)
+        .single()
+
+    if (!contract) return { message: 'Mensalidade não encontrada.', success: false }
+    if (profile.role !== 'superadmin' && contract.org_id !== profile.org_id) {
+        return { message: 'Não autorizado para esta organização.', success: false }
+    }
+
+    // 1. Desativar mensalidade
+    const { error: updateSubErr } = await adminSupabase
         .from('customer_packages')
         .update({ is_active: false, paused: false })
         .eq('id', id)
 
-    // Cancel future pending sessions
-    const { data: sessions } = await supabase
+    if (updateSubErr) {
+        console.error('[cancelSubscription] Erro ao desativar mensalidade:', updateSubErr)
+        return { message: updateSubErr.message, success: false }
+    }
+
+    // 2. Buscar sessões agendadas/pendentes da mensalidade
+    const { data: sessions, error: sessFetchErr } = await adminSupabase
         .from('package_sessions')
-        .select('appointment_id')
+        .select('id, appointment_id')
         .eq('customer_package_id', id)
         .in('status', ['scheduled', 'pending'])
-        .not('appointment_id', 'is', null)
+
+    if (sessFetchErr) {
+        console.error('[cancelSubscription] Erro ao buscar sessões:', sessFetchErr)
+    }
 
     if (sessions && sessions.length > 0) {
-        const appointmentIds = sessions.map(s => s.appointment_id).filter(Boolean)
+        const appointmentIds = sessions.map(s => s.appointment_id).filter(Boolean) as string[]
         if (appointmentIds.length > 0) {
-            await supabase
+            const { error: apptCancelErr } = await adminSupabase
                 .from('appointments')
-                .update({ status: 'cancelled', notes: '🚫 Mensalidade cancelada' })
+                .update({ status: 'canceled', notes: '🚫 Mensalidade cancelada' })
                 .in('id', appointmentIds)
                 .in('status', ['pending', 'confirmed'])
+
+            if (apptCancelErr) {
+                console.error('[cancelSubscription] Erro ao cancelar agendamentos:', apptCancelErr)
+                return { message: `Mensalidade desativada, mas erro ao cancelar agendamentos: ${apptCancelErr.message}`, success: false }
+            }
         }
-        await supabase
+
+        // Remove sessões futuras não concluídas (mantém sessões 'done' no histórico)
+        const { error: sessDelErr } = await adminSupabase
             .from('package_sessions')
-            .update({ status: 'cancelled' })
+            .delete()
             .eq('customer_package_id', id)
             .in('status', ['scheduled', 'pending'])
+
+        if (sessDelErr) {
+            console.error('[cancelSubscription] Erro ao remover sessões pendentes:', sessDelErr)
+        }
     }
 
     revalidatePath('/owner/mensalidades')
     revalidatePath('/owner/pets')
     revalidatePath('/owner/agenda')
-    return { message: 'Mensalidade cancelada e agendamentos removidos.', success: true }
+    revalidatePath('/owner/banho-tosa')
+    revalidatePath('/owner/creche')
+    revalidatePath('/owner/hospedagem')
+    revalidatePath('/staff')
+    return { message: 'Mensalidade cancelada e agendamentos futuros removidos.', success: true }
 }
 
 export async function pauseSubscription(id: string, paused: boolean) {

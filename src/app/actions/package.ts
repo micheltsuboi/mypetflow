@@ -1,6 +1,7 @@
 'use server'
 
 import { createClient } from '@/lib/supabase/server'
+import { createAdminClient } from '@/lib/supabase/admin'
 import { revalidatePath } from 'next/cache'
 import { sendWhatsAppMessage } from '@/lib/whatsapp'
 import { getBestWhatsAppPhone } from '@/utils/formatters'
@@ -651,43 +652,80 @@ export async function cancelCustomerPackage(id: string): Promise<ActionState> {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return { message: 'Não autorizado.', success: false }
 
-    // 1. Desativar o pacote
-    const { error: updateError } = await supabase
+    const adminSupabase = createAdminClient()
+    const { data: profile } = await adminSupabase
+        .from('profiles')
+        .select('org_id, role')
+        .eq('id', user.id)
+        .single()
+
+    if (!profile) return { message: 'Perfil não encontrado.', success: false }
+
+    const { data: pkg } = await adminSupabase
         .from('customer_packages')
-        .update({ is_active: false })
+        .select('id, org_id')
+        .eq('id', id)
+        .single()
+
+    if (!pkg) return { message: 'Pacote não encontrado.', success: false }
+    if (profile.role !== 'superadmin' && pkg.org_id !== profile.org_id) {
+        return { message: 'Não autorizado para esta organização.', success: false }
+    }
+
+    // 1. Desativar o pacote
+    const { error: updateError } = await adminSupabase
+        .from('customer_packages')
+        .update({ is_active: false, paused: false })
         .eq('id', id)
 
     if (updateError) return { message: updateError.message, success: false }
 
     // 2. Buscar agendamentos pendentes vinculados ao pacote (através das sessões)
-    const { data: sessions } = await supabase
+    const { data: sessions, error: sessFetchErr } = await adminSupabase
         .from('package_sessions')
-        .select('appointment_id')
+        .select('id, appointment_id')
         .eq('customer_package_id', id)
-        .is('status', 'scheduled')
-        .not('appointment_id', 'is', null)
+        .in('status', ['scheduled', 'pending'])
+
+    if (sessFetchErr) {
+        console.error('[cancelCustomerPackage] Erro ao buscar sessões:', sessFetchErr)
+    }
 
     if (sessions && sessions.length > 0) {
-        const appointmentIds = sessions.map(s => s.appointment_id)
+        const appointmentIds = sessions.map(s => s.appointment_id).filter(Boolean) as string[]
 
-        // Cancelar os agendamentos no calendário que ainda não foram realizados
-        await supabase
-            .from('appointments')
-            .update({ status: 'cancelled', notes: '🚫 Cancelado por cancelamento do pacote' })
-            .in('id', appointmentIds)
-            .in('status', ['pending', 'confirmed'])
-        
-        // Limpar os IDs nas sessões
-        await supabase
+        if (appointmentIds.length > 0) {
+            // Cancelar os agendamentos no calendário que ainda não foram realizados
+            const { error: apptCancelErr } = await adminSupabase
+                .from('appointments')
+                .update({ status: 'canceled', notes: '🚫 Cancelado por cancelamento do pacote' })
+                .in('id', appointmentIds)
+                .in('status', ['pending', 'confirmed'])
+
+            if (apptCancelErr) {
+                console.error('[cancelCustomerPackage] Erro ao cancelar agendamentos:', apptCancelErr)
+                return { message: `Pacote desativado, mas erro ao cancelar agendamentos: ${apptCancelErr.message}`, success: false }
+            }
+        }
+
+        // Remover sessões futuras não concluídas (mantém sessões 'done' no histórico)
+        const { error: sessDelErr } = await adminSupabase
             .from('package_sessions')
-            .update({ status: 'cancelled' })
+            .delete()
             .eq('customer_package_id', id)
-            .is('status', 'scheduled')
+            .in('status', ['scheduled', 'pending'])
+
+        if (sessDelErr) {
+            console.error('[cancelCustomerPackage] Erro ao remover sessões pendentes:', sessDelErr)
+        }
     }
 
     revalidatePath('/owner/packages')
     revalidatePath('/owner/pets')
     revalidatePath('/owner/agenda')
+    revalidatePath('/owner/banho-tosa')
+    revalidatePath('/owner/creche')
+    revalidatePath('/owner/hospedagem')
     revalidatePath('/staff')
     return { message: 'Pacote cancelado e agendamentos pendentes removidos.', success: true }
 }

@@ -838,7 +838,7 @@ export async function getVetDashboardAppointments() {
             `)
             .eq('service_category_id', category.id)
             .eq('org_id', profile.org_id)
-            .neq('status', 'cancelled')
+            .not('status', 'in', '("canceled","cancelled")')
 
         // Limiting date bounds to decrease query payload and improve DB speed
         const now = new Date()

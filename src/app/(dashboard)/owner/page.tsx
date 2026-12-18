@@ -287,7 +287,7 @@ export default function OwnerDashboard() {
                     .select('id, scheduled_at, status, payment_status, check_in_date, check_out_date, pets ( id, name, breed, species, customers ( * ) ), services ( name, service_categories ( name ) )')
                     .eq('org_id', profile.org_id)
                     .or(`and(scheduled_at.gte.${todayStart},scheduled_at.lte.${todayEnd}),and(check_in_date.lte.${todayStart},check_out_date.gte.${todayStart})`)
-                    .neq('status', 'cancelled')
+                    .not('status', 'in', '("canceled","cancelled")')
                     .order('scheduled_at', { ascending: true })
 
                 // Extra pending types for accurate "A Receber"
